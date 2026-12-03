@@ -74,10 +74,13 @@ class ExitReason(StrEnum):
     """Dlaczego pozycja się zamknęła (`paper_trades.exit_reason`).
 
     STALE_QUOTE (DAT-14): rozliczenie na notowaniu sprzed sesji po predykcji —
-    pozycja zamknięta, ale poza krzywą, jak predykcja poza trafnością."""
+    pozycja zamknięta, ale poza krzywą, jak predykcja poza trafnością.
+    EXPIRED (D-22, migracja 086): predykcja wygasła bez rozliczenia (WIA-49) —
+    pozycja zamknięta po cenie wejścia z PnL 0, poza krzywą."""
 
     SETTLED = "settled"
     STALE_QUOTE = "stale_quote"
+    EXPIRED = "expired"
 
 
 @dataclass(frozen=True)

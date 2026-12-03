@@ -1126,6 +1126,20 @@ class InMemoryRepository(RepositoryPort):
         start = self._now() - timedelta(days=days)
         return [_ledger_trade(row) for row in _since(self._paper_trades, "entry_ts", start)]
 
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        for row in self._paper_trades:
+            if row["prediction_id"] == prediction_id and row["exit_price"] is None:
+                return _ledger_trade(row).row.entry
+        return None
+
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        return [
+            _ledger_trade(row).row.entry
+            for row in self._paper_trades
+            if row["exit_price"] is None
+            and not _not_expired(self._predictions.get(row["prediction_id"]) or {})
+        ]
+
     def get_paper_ledger_head(self) -> LedgerHead | None:
         if not self._paper_trades:
             return None

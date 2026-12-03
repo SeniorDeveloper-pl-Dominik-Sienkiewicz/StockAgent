@@ -27,7 +27,8 @@ ROOT = Path(__file__).parent.parent
 # -1: raport nie odczytuje już historii alertów z poprzednich cykli.
 # Zapadka stała na 151 przy zmierzonych 149 — wyrównana do pomiaru (2026-12-03).
 # -2 (D-20): embedding newsów w grafie (predict i save) łapie `PortError`.
-BROAD_HANDLER_BASELINE = 147
+# -1 (D-22): wygaszanie starych predykcji (`CloseExpiredPaperTradesUseCase`) łapie `PortError`.
+BROAD_HANDLER_BASELINE = 146
 _BROAD_NAMES = frozenset({"Exception", "BaseException"})
 
 

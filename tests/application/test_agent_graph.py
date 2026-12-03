@@ -8715,6 +8715,24 @@ class TestPaperLedgerInGraph:
 
     _NOW = datetime(2026, 10, 19, 5, 30, tzinfo=UTC)
 
+    @staticmethod
+    def _ledger_entry(side: str = "long", entry: str = "100") -> Any:
+        from src.domain.paper_ledger import PaperTradeEntry, TradeSide
+
+        return PaperTradeEntry(
+            prediction_id="pred-0",
+            symbol="AAPL",
+            side=TradeSide(side),
+            entry_price=Decimal(entry),
+            entry_ts=datetime(2026, 10, 16, 5, 30, tzinfo=UTC),
+            cost_bps=Decimal("10"),
+        )
+
+    @pytest.fixture(autouse=True)
+    def _open_ledger_entry(self, repository_port: Mock) -> None:
+        # D-22: reflect zamyka pozycję z wpisu ledgera, nie z (nadpisywalnej) predykcji.
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry()
+
     @classmethod
     def _deps(cls, repository_port: Mock, llm_port: Mock, **overrides: Any) -> AgentGraphDeps:
         from src.domain.paper_ledger import LedgerCosts
@@ -8874,6 +8892,7 @@ class TestPaperLedgerInGraph:
         from src.application.agent_graph import _reflect_node
 
         repository_port.get_unverified_prediction.return_value = self._last(TrendDirection.BEARISH)
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry("short")
 
         _reflect_node(
             self._deps(repository_port, llm_port),
@@ -8885,6 +8904,56 @@ class TestPaperLedgerInGraph:
         )
 
         assert repository_port.close_paper_trade.call_args.args[1].pnl == Decimal("-0.06")
+
+    def test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction(
+        self, repository_port: Mock, llm_port: Mock
+    ) -> None:
+        # Ręczny re-run upsertem nadpisał predykcję (BULLISH po 100), a ledger trzyma
+        # pierwszą decyzję (SHORT po 106) — zamknięcie liczy się od wpisu ledgera.
+        from src.application.agent_graph import _reflect_node
+        from src.domain.paper_ledger import ExitReason, PaperTradeClose
+
+        repository_port.get_unverified_prediction.return_value = self._last()
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry("short", "106")
+
+        _reflect_node(
+            self._deps(repository_port, llm_port),
+            {
+                **_initial_state("100"),
+                "current_price": Decimal("100"),
+                "delta": Ratio(Decimal("0")),
+            },
+        )
+
+        repository_port.get_open_paper_trade.assert_called_once_with("pred-0")
+        repository_port.close_paper_trade.assert_called_once_with(
+            "pred-0",
+            PaperTradeClose(
+                exit_price=Decimal("100.0000"),
+                exit_ts=self._NOW,
+                pnl=Decimal("0.05660377"),
+                exit_reason=ExitReason.SETTLED,
+            ),
+        )
+
+    def test_no_open_ledger_entry_closes_nothing(
+        self, repository_port: Mock, llm_port: Mock
+    ) -> None:
+        from src.application.agent_graph import _reflect_node
+
+        repository_port.get_unverified_prediction.return_value = self._last()
+        repository_port.get_open_paper_trade.return_value = None
+
+        _reflect_node(
+            self._deps(repository_port, llm_port),
+            {
+                **_initial_state("100"),
+                "current_price": Decimal("106"),
+                "delta": Ratio(Decimal("0.06")),
+            },
+        )
+
+        repository_port.close_paper_trade.assert_not_called()
 
     def test_reflect_without_the_flag_leaves_the_ledger_alone(
         self, repository_port: Mock, llm_port: Mock

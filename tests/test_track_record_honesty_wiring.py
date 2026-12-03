@@ -16,7 +16,9 @@ import pytest
 from pytest_mock import MockerFixture
 
 import main_agent
+from src.application.errors import ProviderUnavailable
 from src.application.ports import RepositoryPort
+from src.application.use_cases.close_expired_paper_trades import CloseExpiredPaperTradesUseCase
 from src.config import Settings
 from tests.settings_kwargs import NO_ENV_FILE
 
@@ -83,6 +85,13 @@ class TestSymbolTrackRecordWiring:
         assert main_agent._build_symbol_track_record(_settings(), repo) is None
 
 
+def _expire(repo: RepositoryPort, symbols: list[str], *, max_age_hours: int) -> int:
+    use_case = CloseExpiredPaperTradesUseCase(
+        repo, max_age_hours=max_age_hours, close_positions=False
+    )
+    return use_case.run(symbols, now=datetime(2026, 10, 21, 5, 30, tzinfo=UTC))
+
+
 class TestExpireStalePredictions:
     """WIA-49: predykcje starsze niż okno oceny (`reflection_max_age_hours`)
     dostają jawną flagę wygaśnięcia, a mail podaje ich liczbę."""
@@ -91,9 +100,7 @@ class TestExpireStalePredictions:
         repo = MagicMock(spec=RepositoryPort)
         repo.expire_unverified_predictions.side_effect = [2, 0, 1]
 
-        expired = main_agent._expire_stale_predictions(
-            _settings(reflection_max_age_hours=96), repo, ["AAPL", "VOO", "BTC"]
-        )
+        expired = _expire(repo, ["AAPL", "VOO", "BTC"], max_age_hours=96)
 
         assert expired == 3
         assert [c.args for c in repo.expire_unverified_predictions.call_args_list] == [
@@ -106,20 +113,16 @@ class TestExpireStalePredictions:
         # 0 wyłącza granicę wieku w reflect — każda predykcja może jeszcze zostać oceniona.
         repo = MagicMock(spec=RepositoryPort)
 
-        expired = main_agent._expire_stale_predictions(
-            _settings(reflection_max_age_hours=0), repo, ["AAPL"]
-        )
+        expired = _expire(repo, ["AAPL"], max_age_hours=0)
 
         assert expired == 0
         repo.expire_unverified_predictions.assert_not_called()
 
     def test_one_failing_symbol_does_not_hide_the_others(self) -> None:
         repo = MagicMock(spec=RepositoryPort)
-        repo.expire_unverified_predictions.side_effect = [RuntimeError("PGRST"), 4]
+        repo.expire_unverified_predictions.side_effect = [ProviderUnavailable("PGRST"), 4]
 
-        expired = main_agent._expire_stale_predictions(
-            _settings(reflection_max_age_hours=96), repo, ["AAPL", "VOO"]
-        )
+        expired = _expire(repo, ["AAPL", "VOO"], max_age_hours=96)
 
         assert expired == 4
 

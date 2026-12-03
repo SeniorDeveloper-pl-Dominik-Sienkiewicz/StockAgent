@@ -42,6 +42,7 @@ from testcontainers.postgres import PostgresContainer
 from src.application.errors import NotFound, PortError
 from src.domain.council import InvestorOpinion, Recommendation
 from src.domain.finops import LedgerCost
+from src.domain.paper_ledger import ExitReason, PaperTradeEntry, TradeSide, close_trade
 from src.domain.watchlist import SymbolMute
 from src.infrastructure.adapters import supabase_repo
 from src.infrastructure.adapters.bot_store import SupabaseBotStore
@@ -679,6 +680,82 @@ class TestCouncilVoteRounds:
         assert [
             vote.recommendation for vote in rounds.get_council_votes_for_prediction(prediction_id)
         ] == ["HOLD"]
+
+
+def _ledger_entry(prediction_id: str, symbol: str, made_at: datetime) -> PaperTradeEntry:
+    return PaperTradeEntry(
+        prediction_id=prediction_id,
+        symbol=symbol,
+        side=TradeSide.SHORT,
+        entry_price=Decimal("187.1235"),
+        entry_ts=made_at,
+        cost_bps=Decimal("10"),
+    )
+
+
+class TestPaperLedgerExpiry:
+    """D-22: wpis ledgera po id predykcji, otwarte pozycje wygasłych predykcji
+    i zamknięcie `expired` (migracja 086) na prawdziwym PostgREST."""
+
+    def _open(self, repository: SupabaseRepository, symbol: str, hours: int) -> str:
+        made_at = datetime.now(UTC) - timedelta(hours=hours)
+        prediction_id = repository.save_prediction(
+            prediction_record(symbol, timestamp=made_at.isoformat())
+        )
+        repository.append_paper_trade(_ledger_entry(prediction_id, symbol, made_at))
+        return prediction_id
+
+    def test_get_open_paper_trade_reads_the_ledger_entry(
+        self, repository: SupabaseRepository
+    ) -> None:
+        prediction_id = self._open(repository, "T17OP", hours=30)
+
+        entry = repository.get_open_paper_trade(prediction_id)
+
+        assert entry is not None
+        assert entry.prediction_id == prediction_id
+        assert entry.side is TradeSide.SHORT
+        assert entry.entry_price == Decimal("187.1235")
+        assert repository.get_open_paper_trade("00000000-0000-0000-0000-000000000000") is None
+
+    def test_open_expired_paper_trades_lists_only_expired_predictions(
+        self, repository: SupabaseRepository
+    ) -> None:
+        expired = self._open(repository, "T17EX", hours=100)
+        fresh = self._open(repository, "T17EX", hours=30)
+        repository.expire_unverified_predictions("T17EX", 96)
+
+        listed = {entry.prediction_id for entry in repository.get_open_expired_paper_trades()}
+
+        assert expired in listed
+        assert fresh not in listed
+
+    def test_an_expired_close_is_stored_and_leaves_the_open_lists(
+        self, repository: SupabaseRepository
+    ) -> None:
+        prediction_id = self._open(repository, "T17EC", hours=100)
+        repository.expire_unverified_predictions("T17EC", 96)
+        now = datetime.now(UTC)
+
+        repository.close_paper_trade(
+            prediction_id,
+            close_trade(
+                TradeSide.SHORT, Decimal("187.1235"), Decimal("187.1235"), now, ExitReason.EXPIRED
+            ),
+        )
+
+        (trade,) = [
+            t
+            for t in repository.get_paper_trades(days=30)
+            if t.row.entry.prediction_id == prediction_id
+        ]
+        assert trade.close is not None
+        assert trade.close.exit_reason is ExitReason.EXPIRED
+        assert trade.close.exit_price == Decimal("187.1235")
+        assert trade.close.pnl == 0
+        assert repository.get_open_paper_trade(prediction_id) is None
+        open_expired = repository.get_open_expired_paper_trades()
+        assert prediction_id not in {entry.prediction_id for entry in open_expired}
 
 
 class TestSchemaAndRoles:

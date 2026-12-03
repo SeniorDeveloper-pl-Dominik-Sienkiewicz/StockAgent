@@ -1000,6 +1000,16 @@ class RepositoryPort(ABC):
     def get_paper_ledger_head(self) -> LedgerHead | None:
         """Głowa łańcucha (wiersz o największym `seq`); pusty ledger → None."""
 
+    @abstractmethod
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        """D-22: otwarta pozycja predykcji, tak jak weszła do łańcucha (strona i cena
+        wejścia z ledgera, nie z nadpisywalnej predykcji); brak albo zamknięta → None."""
+
+    @abstractmethod
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        """D-22: otwarte pozycje predykcji z flagą `expired_unverified` (WIA-49) —
+        takich już nic nie rozliczy, więc Fast Loop zamyka je po cenie wejścia."""
+
 
 class PredictionStorePort(Protocol):
     """ARCH-32: wąski widok `RepositoryPort`, od którego zależy Fast Loop.
@@ -1093,6 +1103,8 @@ class PredictionStorePort(Protocol):
     def append_paper_trade(self, entry: PaperTradeEntry) -> LedgerRow | None: ...
 
     def close_paper_trade(self, prediction_id: str, close: PaperTradeClose) -> None: ...
+
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None: ...
 
     def save_corporate_action(self, action: SplitSuspicion) -> None: ...
 

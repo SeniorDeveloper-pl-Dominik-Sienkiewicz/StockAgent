@@ -246,7 +246,10 @@ są zwolnione.
   `llm/_retry.py` (`call_with_retry`, `RetryPolicy`) i `llm/_quota.py` (`QuotaEmitter`,
   ARCH-29). Sesja `build_session()` daje żądaniu bez `timeout=` 30 s (TEST-31).
 - **Paper ledger (WIA-59)**: `paper_trades` jest append-only — save otwiera pozycję, reflect
-  zamyka ją raz. `row_hash = sha256(canonicalize(wejście) + prev_hash)` liczy domena
+  zamyka ją raz (`SETTLED` albo `STALE_QUOTE`, strona i cena wejścia z wpisu ledgera
+  `get_open_paper_trade`); pozycję wygasłej predykcji (WIA-49) zamyka po pętli symboli
+  `CloseExpiredPaperTradesUseCase` jako `EXPIRED` po cenie wejścia z PnL 0 (D-22, migracja 086),
+  poza krzywą. `row_hash = sha256(canonicalize(wejście) + prev_hash)` liczy domena
   (`paper_ledger.py`); baza pilnuje liniowości i jednorazowego zamknięcia. Zmiana
   kanonizacji wpisu = nowa `LEDGER_VERSION`. Błąd zapisu ledgera tylko loguje (`PortError`).
 - **Champion/challenger (ML-33)**: prognoza challengera (`ml_challengers`, wagi z Release

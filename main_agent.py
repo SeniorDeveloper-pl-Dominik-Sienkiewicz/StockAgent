@@ -150,6 +150,7 @@ from src.application.use_cases.assemble_report import (
     persist_quota_alerts,
     portfolio_sectors,
 )
+from src.application.use_cases.close_expired_paper_trades import CloseExpiredPaperTradesUseCase
 from src.application.use_cases.enrich_alpha import AlphaEnrichmentUseCase
 from src.application.use_cases.monitor_macro_risk import (
     MacroRiskReport,
@@ -2546,29 +2547,6 @@ def _build_model_scorecard(
     return build_model_scorecard(_report_flags(settings), repository, reads=reads)
 
 
-def _expire_stale_predictions(
-    settings: Settings, repository: RepositoryPort, symbols: Sequence[str]
-) -> int:
-    """WIA-49: oznacza nierozliczone predykcje starsze niż okno oceny reflect.
-
-    `reflect_node` nie oceni już predykcji starszej niż `reflection_max_age_hours`
-    (WIA-04), więc bez jawnego wygaszenia zostałaby po cichu bez oceny — w mailu
-    wyglądałoby to jak brak predykcji. 0 wyłącza granicę wieku, więc nic nie
-    wygasa. Zapis idzie przez strażnika BEZ-08; błąd symbolu nie psuje cyklu."""
-    max_age = settings.reflection_max_age_hours
-    if max_age <= 0:
-        return 0
-    expired = 0
-    for symbol in symbols:
-        try:
-            expired += repository.expire_unverified_predictions(symbol, max_age)
-        except Exception:
-            logger.exception("Failed to expire stale predictions of %s", symbol)
-    if expired:
-        logger.info("Expired %d unverified prediction(s) older than %dh", expired, max_age)
-    return expired
-
-
 def _without_owner_portfolio(context: ReportContext) -> ReportContext:
     """BEZ-01: kontekst maila dla subskrybenta, który nie jest właścicielem —
     bez pozycji, klastrów i cen pozycji spoza watchlisty. Bez portfela lead
@@ -3321,8 +3299,8 @@ def prediction_columns_missing(repository: RepositoryPort, use_case: AnalyzeMark
 
 SCHEMA_PROBE_UNAVAILABLE_SUMMARY = (
     "### Schema probe\n\n"
-    "`schema_version()` did not answer (migration 071 not applied, or the database did not "
-    "respond) — flags that need a migration were left on."
+    "`schema_version()` did not answer (the database did not respond or returned no "
+    "version) — flags that need a migration were left on."
 )
 
 
@@ -3347,8 +3325,8 @@ def gate_flags_by_schema(
 
     Wyłączone flagi to WARNING w logu i w bannerze maila (`quota_monitor`); repozytorium
     budowane jest od nowa z oczyszczonymi flagami (`rebuild`), bo część z nich trafia do
-    jego konstruktora. Gdy wersji nie da się ustalić, nic się nie zmienia (fail-open,
-    decyzja właściciela), a podsumowanie przebiegu dostaje notkę."""
+    jego konstruktora. Brak funkcji `schema_version()` to wersja 0 (D-21); gdy baza nie
+    odpowiada, nic się nie zmienia (fail-open), a podsumowanie przebiegu dostaje notkę."""
     outcome = evaluate_schema_gate(repository, _migration_bound_flags(settings), now=now)
     if outcome.schema_version is None:
         append_step_summary(SCHEMA_PROBE_UNAVAILABLE_SUMMARY)
@@ -3573,8 +3551,12 @@ def _run_fast_loop(
         run_context=run_context,
     )
     cost = cycle_cost(settings, use_case.telemetry, usage_ledger)
-    # WIA-49: po pętli (reflect już ocenił, co mógł) — darmowy zapis flag.
-    expired_unverified = _expire_stale_predictions(settings, repository, all_symbols)
+    # WIA-49 + D-22: po pętli (reflect już ocenił, co mógł) — darmowe flagi i zamknięcia.
+    expired_unverified = CloseExpiredPaperTradesUseCase(
+        repository,
+        max_age_hours=settings.reflection_max_age_hours,
+        close_positions=settings.paper_ledger_enabled,
+    ).run(all_symbols, now=clock())
     # WIA-59: głowa paper ledgera raz dziennie obok atestacji — po zapisach cyklu.
     publish_paper_ledger_head(settings, repository, today=started_at.date())
 

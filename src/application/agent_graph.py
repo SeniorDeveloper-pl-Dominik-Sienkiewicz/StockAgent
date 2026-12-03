@@ -1589,14 +1589,19 @@ def _close_paper_trade(
 ) -> None:
     """WIA-59: zamyka pozycję papierową rozliczonej predykcji (za `paper_ledger_costs`).
 
-    Po rozliczeniu, więc ledger nigdy nie wyprzedza `prediction_logs`. Błąd zapisu
-    tylko loguje — rozliczenie już jest, a pozycja zostaje otwarta w ledgerze."""
+    Po rozliczeniu, więc ledger nigdy nie wyprzedza `prediction_logs`. Strona i cena
+    wejścia idą z wpisu ledgera (D-22): ręczny re-run upsertem nadpisuje predykcję,
+    a pozycja trzyma pierwszą decyzję. Bez otwartej pozycji nie ma czego zamykać.
+    Błąd odczytu albo zapisu tylko loguje — rozliczenie już jest, a pozycja zostaje
+    otwarta w ledgerze."""
     if deps.paper_ledger_costs is None:
         return
     assert last.id is not None, "Prediction from repository must have id"
-    side = side_of(str(last.predicted_trend))
-    close = close_trade(side, last.price_at_prediction, exit_price, deps.clock(), reason)
     try:
+        entry = deps.repository_port.get_open_paper_trade(last.id)
+        if entry is None:
+            return
+        close = close_trade(entry.side, entry.entry_price, exit_price, deps.clock(), reason)
         deps.repository_port.close_paper_trade(last.id, close)
     except PortError:
         logger.warning(

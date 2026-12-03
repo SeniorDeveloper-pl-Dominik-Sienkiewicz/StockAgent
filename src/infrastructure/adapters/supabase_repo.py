@@ -2842,6 +2842,31 @@ class SupabaseRepository(RepositoryPort, EvidenceSourcePort, TrainingDataPort):
             return None
         return LedgerHead(seq=int(rows[0]["seq"]), row_hash=str(rows[0]["row_hash"]))
 
+    @_translates_api_errors
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        response = (
+            self._client.table(PAPER_TRADES_TABLE)
+            .select(_PAPER_TRADE_COLUMNS)
+            .eq("prediction_id", prediction_id)
+            .is_("exit_price", "null")
+            .limit(1)
+            .execute()
+        )
+        rows = _rows(response)
+        return _ledger_trade(rows[0]).row.entry if rows else None
+
+    @_translates_api_errors
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        # D-22: `!inner` łączy otwartą pozycję z jej predykcją (FK z 073) i zostawia tylko
+        # te z flagą WIA-49 — jedno zapytanie zamiast odczytu predykcji per pozycja.
+        query = (
+            self._client.table(PAPER_TRADES_TABLE)
+            .select(f"{_PAPER_TRADE_COLUMNS}, prediction_logs!inner(data_quality_flags)")
+            .is_("exit_price", "null")
+            .contains("prediction_logs.data_quality_flags", f'["{EXPIRED_UNVERIFIED_FLAG}"]')
+        )
+        return [_ledger_trade(row).row.entry for row in _paginate(query.order("seq"))]
+
     def expire_unverified_predictions(self, symbol: str, older_than_hours: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(hours=older_than_hours)
         # Ostra granica (`lt`) dopełnia `gte` z `get_unverified_prediction`: wiersz

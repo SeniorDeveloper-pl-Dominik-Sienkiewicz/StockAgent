@@ -5461,6 +5461,57 @@ class TestPaidCallCapWiring:
         assert use_case_cls.call_args.args[0].paid_call_cap is None
 
 
+class TestExpiredPaperTrades:
+    """D-22: pozycja papierowa predykcji, która wygasła bez rozliczenia (WIA-49),
+    zamyka się w tym samym przebiegu po cenie wejścia z PnL 0 (`ExitReason.EXPIRED`)."""
+
+    NOW = datetime(2026, 10, 22, 5, 30, tzinfo=UTC)
+
+    def test_expired_prediction_closes_its_paper_trade(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        from src.domain.paper_ledger import ExitReason, PaperTradeEntry, TradeSide
+        from src.infrastructure.adapters.in_memory_repo import InMemoryRepository
+
+        repository = InMemoryRepository(clock=lambda: self.NOW)
+        made_at = self.NOW - timedelta(hours=100)
+        prediction_id = repository.save_prediction(
+            {
+                "symbol": settings.symbols[0],
+                "timestamp": made_at.isoformat(),
+                "price_at_prediction": Decimal("100"),
+                "predicted_trend": "BULLISH",
+                "predicted_target_price": Decimal("104"),
+            }
+        )
+        repository.append_paper_trade(
+            PaperTradeEntry(
+                prediction_id=prediction_id,
+                symbol=settings.symbols[0],
+                side=TradeSide.LONG,
+                entry_price=Decimal("100"),
+                entry_ts=made_at,
+                cost_bps=Decimal("10"),
+            )
+        )
+        mocker.patch("main_agent.build_repository", return_value=repository)
+        fake_uc = MagicMock()
+        fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
+        mocker.patch("main_agent.build_use_case", return_value=fake_uc)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
+        ledger_on = settings.model_copy(
+            update={"paper_ledger_enabled": True, "reflection_max_age_hours": 96}
+        )
+
+        main_agent.main(ledger_on, clock=lambda: self.NOW)
+
+        (trade,) = repository.get_paper_trades(days=30)
+        assert trade.close is not None
+        assert trade.close.exit_reason is ExitReason.EXPIRED
+        assert trade.close.exit_price == trade.row.entry.entry_price
+        assert trade.close.pnl == 0
+
+
 class TestLlmLedgerBudgetWiring:
     """FIN-25: limit USD doby i miesiąca z ledgera `llm_calls` czytany raz przed
     budową grafu. Wyczerpany → `AgentGraphDeps.llm_budget_spent` (graf nie płaci

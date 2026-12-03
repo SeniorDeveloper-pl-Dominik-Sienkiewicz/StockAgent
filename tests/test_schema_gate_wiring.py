@@ -1,9 +1,10 @@
 """NIEZ-30: Fast Loop i Slow Loop pytają bazę o wersję schematu przy starcie.
 
 Flaga zależna od migracji, której baza jeszcze nie ma, wyłącza się na czas przebiegu
-(WARNING w logu, alert w bannerze maila) zamiast kończyć się PGRST204. Gdy wersji nie
-da się ustalić, flagi zostają (decyzja właściciela, fail-open), a ostrzeżenie trafia do
-logu i do podsumowania przebiegu — bez alertu w mailu.
+(WARNING w logu, alert w bannerze maila) zamiast kończyć się PGRST204. Brak funkcji
+`schema_version()` to wersja 0 (D-21). Gdy baza nie odpowiada, flagi zostają (decyzja
+właściciela, fail-open), a ostrzeżenie trafia do logu i do podsumowania przebiegu — bez
+alertu w mailu.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pytest
 import main_agent
 import main_trainer
 import main_watch
-from src.application.errors import NotFound
+from src.application.errors import NotFound, ProviderUnavailable
 from src.application.ports import RepositoryPort
 from src.application.report_delivery import DeliveryOutcome
 from src.application.schema_gate import SCHEMA_ALERT_SOURCE
@@ -166,7 +167,7 @@ class TestFastLoopSchemaGate:
         summary_file: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        loop = _FastLoop(mocker, settings, NotFound("PGRST202"))
+        loop = _FastLoop(mocker, settings, ProviderUnavailable("down"))
 
         with caplog.at_level(logging.WARNING):
             assert loop.run() == 0
@@ -177,6 +178,18 @@ class TestFastLoopSchemaGate:
         markdown = summary_file.read_text(encoding="utf-8")
         assert "Schema probe" in markdown
         assert "## Fast Loop cycle summary" in markdown
+
+    def test_a_missing_schema_function_switches_the_flags_off_with_an_alert(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-21: brak `schema_version()` (migracja 071) to dowód, że baza jest stara.
+        loop = _FastLoop(mocker, settings, NotFound("PGRST202"))
+
+        assert loop.run() == 0
+
+        assert loop.settings_used.receipts_enabled is False
+        assert loop.settings_used.model_scorecard_enabled is False
+        assert [a.source for a in loop.alerts] == [SCHEMA_ALERT_SOURCE]
 
     def test_a_null_version_is_not_read_as_an_empty_database(
         self, settings: Settings, mock_external_clients: None, mocker: Any
@@ -249,20 +262,16 @@ class TestSlowLoopSchemaGate:
         sources = [call.args[0].source for call in self.saved_alerts.call_args_list]
         assert SCHEMA_ALERT_SOURCE not in sources
 
-    def test_an_unavailable_probe_keeps_the_flags(
-        self,
-        mocker: Any,
-        settings: Settings,
-        trainer: TestSlowLoopSchemaGate,
-        caplog: pytest.LogCaptureFixture,
+    def test_a_missing_schema_function_switches_the_flags_off(
+        self, mocker: Any, settings: Settings, trainer: TestSlowLoopSchemaGate
     ) -> None:
         mocker.patch.object(SupabaseRepository, "schema_version", side_effect=NotFound("x"))
 
-        with caplog.at_level(logging.WARNING):
-            assert main_trainer.main(settings) == 0
+        assert main_trainer.main(settings) == 0
 
-        assert self.build_use_case.call_args.args[0].receipts_enabled is True
-        assert "left on" in caplog.text
+        assert self.build_use_case.call_args.args[0].receipts_enabled is False
+        sources = [call.args[0].source for call in self.saved_alerts.call_args_list]
+        assert sources.count(SCHEMA_ALERT_SOURCE) == 1
 
 
 class TestWatchSchemaGate:

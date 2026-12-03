@@ -138,6 +138,7 @@ MIGRATION_FILES = [
     "083_shadow_prediction_trend.sql",
     "084_function_search_path.sql",
     "085_function_search_path_rest.sql",
+    "086_paper_trades_expired.sql",
 ]
 
 PGVECTOR_IMAGE = "pgvector/pgvector:pg16"
@@ -5047,6 +5048,45 @@ class TestMigration085PinsSearchPaths:
             pinned = _search_path_pins(cur, PINNED_BY_085)
 
         assert pinned == len(PINNED_BY_085)
+
+
+@pytest.mark.containers
+class TestMigration086PaperTradesExpired:
+    """D-22: pozycja wygasłej predykcji zamyka się jako `expired` (po cenie wejścia,
+    PnL 0); ograniczenie dalej odrzuca powód spoza listy."""
+
+    _CLOSE_AS = (
+        "UPDATE paper_trades SET exit_price = 100.0, exit_ts = '2026-10-20T05:30:00+00:00', "
+        "pnl = 0, exit_reason = %s WHERE seq = %s"
+    )
+
+    def test_086_accepts_an_expired_close(
+        self, migrated_pg_conn: psycopg2.extensions.connection
+    ) -> None:
+        with _rolled_back(migrated_pg_conn) as cur:
+            seq = _open_trade(cur, "PT_EXP", _GENESIS, "a" * 64)
+            cur.execute(self._CLOSE_AS, ("expired", seq))
+            cur.execute("SELECT exit_reason, pnl FROM paper_trades WHERE seq = %s", (seq,))
+            assert cur.fetchone() == ("expired", Decimal("0E-8"))
+
+    def test_086_refuses_an_unknown_exit_reason(
+        self, migrated_pg_conn: psycopg2.extensions.connection
+    ) -> None:
+        with _rolled_back(migrated_pg_conn) as cur:
+            seq = _open_trade(cur, "PT_UNK", _GENESIS, "a" * 64)
+            with pytest.raises(psycopg2.errors.CheckViolation):
+                cur.execute(self._CLOSE_AS, ("abandoned", seq))
+
+    def test_086_is_idempotent(self, migrated_pg_conn: psycopg2.extensions.connection) -> None:
+        migration = (MIGRATIONS_DIR / "086_paper_trades_expired.sql").read_text()
+        with _rolled_back(migrated_pg_conn) as cur:
+            cur.execute(migration)
+            cur.execute(migration)
+            cur.execute(
+                "SELECT count(*) FROM pg_constraint "
+                "WHERE conname = 'paper_trades_exit_reason_known'"
+            )
+            assert cur.fetchone() == (1,)
 
 
 @pytest.mark.containers
