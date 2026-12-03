@@ -18,12 +18,18 @@ import pytest
 import requests
 
 import main_watch
-from src.application.ports import OpenInvalidation, PreviousVerdict, RepositoryPort
+from src.application.ports import (
+    OpenInvalidation,
+    PreviousVerdict,
+    ReportNotifierPort,
+    RepositoryPort,
+)
 from src.application.report_delivery import DeliveryStatus
 from src.config import Settings
 from src.domain.portfolio import Portfolio
 from src.domain.price_levels import PriceLevelAlert
 from src.domain.value_objects import Money
+from src.infrastructure.adapters.composite_notifier import CompositeNotifier
 from src.infrastructure.adapters.telegram_notifier import TelegramNotifier
 from tests.settings_kwargs import NO_ENV_FILE
 
@@ -1971,6 +1977,81 @@ class TestDeliveryAwareStamps:
 
         assert sent == 0
         repo.mark_invalidation_alerted.assert_not_called()
+
+    @staticmethod
+    def _composite(*statuses: DeliveryStatus) -> CompositeNotifier:
+        children: list[ReportNotifierPort] = []
+        for status in statuses:
+            child = MagicMock(spec=ReportNotifierPort)
+            child.send_report.return_value = status
+            children.append(child)
+        return CompositeNotifier(children)
+
+    def test_shock_is_stamped_when_one_channel_of_the_composite_delivered(
+        self, settings: Settings
+    ) -> None:
+        # Martwy Slack obok żywego Telegrama: alert doszedł, więc stempel powstaje —
+        # inaczej Telegram dostawałby ten sam szok co godzinę.
+        repo = _repo("100", age_hours=1.0, now=self._NOW)
+
+        outcome = main_watch.scan_watch(
+            settings,
+            repository=repo,
+            market=_market("90"),
+            push_notifier=self._composite(DeliveryStatus.SENT, DeliveryStatus.FAILED),
+            now=self._NOW,
+        )
+
+        repo.save_shock_alert.assert_called_once()
+        assert outcome.sent == 1
+        assert outcome.failures == 0
+
+    def test_price_level_is_stamped_when_one_channel_of_the_composite_delivered(
+        self, settings: Settings
+    ) -> None:
+        repo = TestPriceLevelAlerts._repo(TestPriceLevelAlerts._alert("148"))
+
+        sent = main_watch.scan_price_levels(
+            TestPriceLevelAlerts._settings(settings),
+            repository=repo,
+            market=_market("151.2"),
+            push_notifier=self._composite(DeliveryStatus.FAILED, DeliveryStatus.SENT),
+            now=self._NOW,
+        )
+
+        assert sent == 1
+        repo.mark_price_level_triggered.assert_called_once()
+
+    def test_invalidation_is_stamped_when_one_channel_of_the_composite_delivered(
+        self, settings: Settings
+    ) -> None:
+        repo = TestThesisInvalidationAlerts._repo(TestThesisInvalidationAlerts._open())
+
+        sent = main_watch.scan_invalidations(
+            TestThesisInvalidationAlerts._settings(settings),
+            repository=repo,
+            market=_market("117.5"),
+            push_notifier=self._composite(DeliveryStatus.SENT, DeliveryStatus.FAILED),
+            now=self._NOW,
+        )
+
+        assert sent == 1
+        repo.mark_invalidation_alerted.assert_called_once()
+
+    def test_no_stamp_when_every_channel_of_the_composite_failed(self, settings: Settings) -> None:
+        repo = _repo("100", age_hours=1.0, now=self._NOW)
+
+        outcome = main_watch.scan_watch(
+            settings,
+            repository=repo,
+            market=_market("90"),
+            push_notifier=self._composite(DeliveryStatus.FAILED, DeliveryStatus.FAILED),
+            now=self._NOW,
+        )
+
+        repo.save_shock_alert.assert_not_called()
+        assert outcome.sent == 0
+        assert outcome.failures == 1
 
 
 def test_watch_run_writes_a_watch_cycle_run(settings: Settings, mocker: Any) -> None:
