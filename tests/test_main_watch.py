@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 import main_watch
 from src.application.ports import OpenInvalidation, PreviousVerdict, RepositoryPort
@@ -22,6 +23,7 @@ from src.config import Settings
 from src.domain.portfolio import Portfolio
 from src.domain.price_levels import PriceLevelAlert
 from src.domain.value_objects import Money
+from src.infrastructure.adapters.telegram_notifier import TelegramNotifier
 from tests.settings_kwargs import NO_ENV_FILE
 
 
@@ -1897,3 +1899,88 @@ class TestThesisInvalidationAlerts:
             market=market.return_value,
             push_notifier=push.return_value,
         )
+
+
+class TestDeliveryAwareStamps:
+    """R9.3: stempel alertu (`shock_alerts`, `price_level_alerts`, `invalidation_alerted_at`)
+    powstaje dopiero po pushu, który WYSZEDŁ. Telegram 500 nie zostawia stempla, więc
+    kolejny przebieg ponawia alert, a szok liczy się jako błąd przebiegu."""
+
+    _NOW = datetime(2026, 10, 22, 15, 0, tzinfo=UTC)
+
+    @staticmethod
+    def _failing_telegram(mocker: Any) -> TelegramNotifier:
+        response = MagicMock(spec=requests.Response)
+        response.status_code = 500
+        mocker.patch("requests.Session.post", return_value=response)
+        return TelegramNotifier(bot_token="123:ABC", chat_id="42")
+
+    def test_failed_telegram_push_leaves_no_shock_stamp(
+        self, settings: Settings, mocker: Any
+    ) -> None:
+        repo = _repo("100", age_hours=1.0, now=self._NOW)
+
+        outcome = main_watch.scan_watch(
+            settings,
+            repository=repo,
+            market=_market("90"),
+            push_notifier=self._failing_telegram(mocker),
+            now=self._NOW,
+        )
+
+        repo.save_shock_alert.assert_not_called()
+        assert outcome.sent == 0
+        assert outcome.failures == 1
+
+    def test_failed_telegram_push_leaves_no_price_level_stamp(
+        self, settings: Settings, mocker: Any
+    ) -> None:
+        repo = TestPriceLevelAlerts._repo(TestPriceLevelAlerts._alert("148"))
+
+        sent = main_watch.scan_price_levels(
+            TestPriceLevelAlerts._settings(settings),
+            repository=repo,
+            market=_market("151.2"),
+            push_notifier=self._failing_telegram(mocker),
+            now=self._NOW,
+        )
+
+        assert sent == 0
+        repo.mark_price_level_triggered.assert_not_called()
+
+    def test_failed_telegram_push_leaves_no_invalidation_stamp(
+        self, settings: Settings, mocker: Any
+    ) -> None:
+        repo = TestThesisInvalidationAlerts._repo(TestThesisInvalidationAlerts._open())
+
+        sent = main_watch.scan_invalidations(
+            TestThesisInvalidationAlerts._settings(settings),
+            repository=repo,
+            market=_market("117.5"),
+            push_notifier=self._failing_telegram(mocker),
+            now=self._NOW,
+        )
+
+        assert sent == 0
+        repo.mark_invalidation_alerted.assert_not_called()
+
+
+def test_watch_run_writes_a_watch_cycle_run(settings: Settings, mocker: Any) -> None:
+    # R9.4: jeden wiersz `cycle_runs` z `loop='watch'` na przebieg — ślad życia dla deadmana.
+    settings.cycle_runs_enabled = True
+    repository = MagicMock(spec=RepositoryPort)
+    mocker.patch("main_agent.build_repository", return_value=repository)
+    mocker.patch("main_agent.build_market_port")
+    mocker.patch(
+        "main_watch.scan_watch",
+        return_value=main_watch.WatchOutcome(sent=1, failures=0, total=2),
+    )
+
+    assert main_watch.main(settings) == 0
+
+    repository.save_cycle_run.assert_called_once()
+    run = repository.save_cycle_run.call_args.args[0]
+    assert run.loop == "watch"
+    assert (run.eligible, run.saved, run.failures) == (2, 1, 0)
+    assert run.paid_calls == {}
+    assert run.report_delivered is None

@@ -11,6 +11,7 @@ from requests.adapters import HTTPAdapter
 
 from src.application.ports import ReportNotifierPort
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus
 from src.domain.quota import QuotaSeverity
 from src.infrastructure.adapters.slack_notifier import SlackNotifier
 
@@ -172,3 +173,18 @@ def test_silent_send_posts_the_same_text_without_a_mention(mocker: Any) -> None:
     body = mock_post.call_args.kwargs["json"]
     assert body == {"text": "S\n\nT"}
     assert "<!" not in body["text"] and "@" not in body["text"]
+
+
+@pytest.mark.parametrize("failure", [_resp(404, "no_service"), requests.Timeout("slow")])
+def test_http_error_returns_failed_delivery(
+    notifier: SlackNotifier, mocker: Any, failure: object
+) -> None:
+    # R9.1: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
+    if isinstance(failure, Exception):
+        mocker.patch("requests.Session.post", side_effect=failure)
+    else:
+        mocker.patch("requests.Session.post", return_value=failure)
+
+    assert notifier.send_report("S", "H", "T") is DeliveryStatus.FAILED
+    mocker.patch("requests.Session.post", return_value=_resp(200))
+    assert notifier.send_report("S", "H", "T") is DeliveryStatus.SENT

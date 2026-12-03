@@ -12,7 +12,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import main_deadman
-from src.application.ports import RepositoryPort
+from src.application.errors import NotFound
+from src.application.ports import CycleRun, RepositoryPort
 from src.config import Settings
 from src.infrastructure.adapters.resend_notifier import NullNotifier
 from tests.settings_kwargs import NO_ENV_FILE
@@ -227,3 +228,87 @@ def test_overdue_job_with_notifications_off_and_no_channel_exits_zero(
         assert main_deadman.main(settings, now=datetime.now(UTC)) == 0
 
     assert "wysłano alert" not in caplog.text
+
+
+# R9.4: Shock Watch zostawia wiersz `cycle_runs` z `loop='watch'` co godzinę; deadman
+# oczekuje go tylko, gdy watch ten wiersz pisze (`cycle_runs_enabled` po bramce schematu)
+# i przerwa `liveness_watch_max_gap_h` jest dodatnia.
+WATCH_DEADMAN = datetime(2026, 10, 22, 9, 17, tzinfo=UTC)
+
+
+def _watch_run(started_at: datetime) -> CycleRun:
+    return CycleRun(
+        loop="watch",
+        run_id="run-1",
+        run_attempt=None,
+        started_at=started_at,
+        duration_s=3.0,
+        eligible=4,
+        saved=0,
+        failures=0,
+        paid_calls={},
+        report_delivered=None,
+    )
+
+
+def _watch_repo(*runs: CycleRun, slow_loop_age: timedelta = timedelta(days=2)) -> MagicMock:
+    repository = _repo(WATCH_DEADMAN - slow_loop_age)
+    repository.schema_version.return_value = 999
+    repository.get_cycle_runs_since.return_value = list(runs)
+    return repository
+
+
+def _watch_settings(settings: Settings, *, cycle_runs: bool, gap: float) -> Settings:
+    return settings.model_copy(
+        update={"cycle_runs_enabled": cycle_runs, "liveness_watch_max_gap_h": gap}
+    )
+
+
+def test_watch_silent_past_its_gap_raises_a_shock_watch_alert(
+    settings: Settings, mocker: Any
+) -> None:
+    repository = _watch_repo(_watch_run(WATCH_DEADMAN - timedelta(hours=4)))
+    notifier = _wire(mocker, repository)
+
+    exit_code = main_deadman.main(
+        _watch_settings(settings, cycle_runs=True, gap=3), now=WATCH_DEADMAN
+    )
+
+    assert exit_code == 0
+    notifier.send_report.assert_called_once()
+    assert "Shock Watch" in notifier.send_report.call_args.kwargs["subject"]
+    assert "Slow Loop" not in notifier.send_report.call_args.kwargs["subject"]
+
+
+@pytest.mark.parametrize(("cycle_runs", "gap"), [(False, 3), (True, 0)])
+def test_no_shock_watch_expectation_without_cycle_runs(
+    settings: Settings, mocker: Any, cycle_runs: bool, gap: float
+) -> None:
+    repository = _watch_repo()
+    notifier = _wire(mocker, repository)
+
+    exit_code = main_deadman.main(
+        _watch_settings(settings, cycle_runs=cycle_runs, gap=gap), now=WATCH_DEADMAN
+    )
+
+    assert exit_code == 0
+    notifier.send_report.assert_not_called()
+    repository.get_cycle_runs_since.assert_not_called()
+
+
+def test_missing_schema_version_gives_no_shock_watch_alarm(settings: Settings, mocker: Any) -> None:
+    # D-21: baza bez `schema_version()` stoi przed 071, więc i przed 041 — watch nie
+    # pisze wtedy `cycle_runs`, a deadman go nie oczekuje. Slow Loop dalej alarmuje.
+    repository = _watch_repo(slow_loop_age=timedelta(days=9))
+    repository.schema_version.side_effect = NotFound("schema_version() missing")
+    notifier = _wire(mocker, repository)
+
+    exit_code = main_deadman.main(
+        _watch_settings(settings, cycle_runs=True, gap=3), now=WATCH_DEADMAN
+    )
+
+    assert exit_code == 0
+    notifier.send_report.assert_called_once()
+    subject = notifier.send_report.call_args.kwargs["subject"]
+    assert "Slow Loop" in subject
+    assert "Shock Watch" not in subject

@@ -18,7 +18,7 @@ import pytest
 import main_agent
 import main_trainer
 from src.application.ports import HeartbeatPort
-from src.application.report_delivery import DeliveryOutcome
+from src.application.report_delivery import DeliveryOutcome, LoopOutcome
 from src.config import Settings
 from src.infrastructure.adapters.http_heartbeat import HttpHeartbeat, NullHeartbeat
 from tests.settings_kwargs import NO_ENV_FILE
@@ -199,3 +199,30 @@ class TestSlowLoopHeartbeat:
         assert main_trainer.main(settings) == 1
 
         heartbeat.ping.assert_called_once_with(ok=False)
+
+
+def test_each_loop_pings_its_own_url(settings: Settings, mocker: Any) -> None:
+    # R9.5: Fast Loop, Slow Loop i watch pingują każdy swój check — godzinowy watch nie
+    # chowa się już za tygodniowym okresem wspólnego URL-a.
+    import main_watch
+
+    urls = {
+        "heartbeat_url_fast": "https://hc-ping.com/fast-0000-check",
+        "heartbeat_url_slow": "https://hc-ping.com/slow-0000-check",
+        "heartbeat_url_watch": "https://hc-ping.com/watch-000-check",
+    }
+    configured = settings.model_copy(update=urls)
+    get = mocker.patch("requests.Session.get", return_value=MagicMock(status_code=200))
+    mocker.patch("main_agent._run_fast_loop_metered", return_value=LoopOutcome(0))
+    mocker.patch("main_trainer._run_with_summary", return_value=LoopOutcome(0))
+    mocker.patch("main_watch._run_watch", return_value=0)
+
+    main_agent.main(configured)
+    main_trainer.main(configured)
+    main_watch.main(configured)
+
+    assert [call.args[0] for call in get.call_args_list] == [
+        urls["heartbeat_url_fast"],
+        urls["heartbeat_url_slow"],
+        urls["heartbeat_url_watch"],
+    ]

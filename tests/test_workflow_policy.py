@@ -912,3 +912,34 @@ def test_every_checkout_declares_persist_credentials(workflow: str, name: str) -
         assert declared is False or (workflow, name) in _pushing_jobs(), (
             f"{workflow}:{name}: `persist-credentials: true` w jobie, który nie pushuje"
         )
+
+
+# R9.5: każda pętla pinguje własny check heartbeatu — jeden wspólny URL musiał mieć okres
+# najdłuższej pętli (tydzień), więc godzinowy watch mógł milczeć dni bez alarmu.
+LOOP_HEARTBEAT_SECRETS = {
+    "main_agent.py": "HEARTBEAT_URL_FAST",
+    "main_trainer.py": "HEARTBEAT_URL_SLOW",
+    "main_watch.py": "HEARTBEAT_URL_WATCH",
+}
+_LOOP_RUN = re.compile(r"python\s+(main_(?:agent|trainer|watch)\.py)\b")
+
+
+def test_each_scheduled_loop_maps_its_own_heartbeat_secret() -> None:
+    mapped: dict[str, set[str]] = {}
+    for workflow, spec in _workflow_specs().items():
+        for job in _jobs(spec).values():
+            for step in job.get("steps", []):
+                env = dict(step.get("env") or {})
+                keys = {key for key in env if key.startswith("HEARTBEAT_URL")}
+                loops = _LOOP_RUN.findall(str(step.get("run", "")))
+                if not loops:
+                    assert not keys, f"{workflow}: heartbeat poza krokiem pętli: {keys}"
+                    continue
+                assert _is_scheduled(spec), f"{workflow}: pętla bez crona"
+                (entrypoint,) = loops
+                own = LOOP_HEARTBEAT_SECRETS[entrypoint]
+                assert keys == {own}, f"{workflow}:{entrypoint} mapuje {sorted(keys)}"
+                assert env[own] == f"${{{{ secrets.{own} }}}}"
+                mapped.setdefault(entrypoint, set()).add(workflow)
+
+    assert set(mapped) == set(LOOP_HEARTBEAT_SECRETS), "pętla bez własnego heartbeatu"

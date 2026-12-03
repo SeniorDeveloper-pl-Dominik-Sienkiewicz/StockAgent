@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 from src.application.ports import ReportNotifierPort
+from src.application.report_delivery import DeliveryStatus
 from src.infrastructure.adapters.composite_notifier import CompositeNotifier
 
 
@@ -50,3 +51,24 @@ def test_silent_send_reaches_every_child_silently() -> None:
 
     a.send_report.assert_called_once_with("S", "H", "T", silent=True)
     b.send_report.assert_called_once_with("S", "H", "T", silent=True)
+
+
+def _child(status: DeliveryStatus) -> Mock:
+    child = Mock(spec=ReportNotifierPort)
+    child.send_report.return_value = status
+    return child
+
+
+def test_http_error_returns_failed_delivery() -> None:
+    # R9.1: kompozyt jest FAILED, gdy padło którekolwiek dziecko (zwrot albo wyjątek).
+    raising = Mock(spec=ReportNotifierPort)
+    raising.send_report.side_effect = RuntimeError("channel down")
+    sent, failed = _child(DeliveryStatus.SENT), _child(DeliveryStatus.FAILED)
+
+    assert CompositeNotifier([sent, failed]).send_report("S", "H", "T") is DeliveryStatus.FAILED
+    assert CompositeNotifier([sent, raising]).send_report("S", "H", "T") is DeliveryStatus.FAILED
+    assert (
+        CompositeNotifier([sent, _child(DeliveryStatus.SKIPPED)]).send_report("S", "H", "T")
+        is DeliveryStatus.SENT
+    )
+    assert CompositeNotifier([]).send_report("S", "H", "T") is DeliveryStatus.SKIPPED
