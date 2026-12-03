@@ -556,7 +556,7 @@ class TestBuildAgentGraphDeps:
         # ML-33: bez flagi DI nie ładuje challengerów i graf nie dotyka shadow_predictions.
         from src.config import MLChallengerSettings
 
-        load = mocker.patch("main_agent.load_challenger")
+        load = mocker.patch("src.infrastructure.adapters.xgboost_local.load_challenger")
         settings.shadow_predictions_enabled = False
         settings.ml_challengers = [
             MLChallengerSettings(name="direction", path="data/models/d.ubj", kind="direction")
@@ -667,7 +667,10 @@ class TestBuildAgentGraphDeps:
         from src.infrastructure.recipe_fingerprints import ml_model_version
 
         direction = MagicMock(name="direction")
-        load = mocker.patch("main_agent.load_challenger", side_effect=[direction, None])
+        load = mocker.patch(
+            "src.infrastructure.adapters.xgboost_local.load_challenger",
+            side_effect=[direction, None],
+        )
         settings.shadow_predictions_enabled = True
         settings.ml_challengers = [
             MLChallengerSettings(name="direction", path="data/models/d.ubj", kind="direction"),

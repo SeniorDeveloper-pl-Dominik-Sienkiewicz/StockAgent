@@ -66,6 +66,12 @@ domain  ←  application  ←  infrastructure
   Każde narzędzie jednorazowe to podkomenda `main_tools.py`, które jako jedyne składa dla niego
   `Settings` i adaptery, a `src/tools/` trzyma wyłącznie czyste funkcje — osobny `main_<x>.py`
   dostaje tylko entry-point z własnym workflow (ARCH-39, bez wyjątków).
+  `main_watch.py` i `main_deadman.py` importują `main_agent` leniwie, a `main_agent.py` nie
+  ładuje XGBoost na poziomie modułu: `XGBoostAdapter` i `load_challenger` importują fabryki
+  (`build_agent_graph_deps`, `build_shadow_setup`), więc `import main_watch, main_agent` nie
+  wciąga `xgboost` (`test_watch_import_does_not_load_xgboost`). Rozmiar entry-pointów pilnuje
+  zapadka `MAIN_AGENT_MAX_LINES` / `MAIN_WATCH_MAX_LINES` w `tests/test_architecture.py`:
+  nowa logika trafia do `src/application/`, nie do `main_*.py`, a zapadki się nie podnosi.
 
 Nowa integracja zewnętrzna = nowy port w `application/ports.py` + adapter w
 `infrastructure/`. Nigdy nie wstrzykuj konkretnej klasy infrastruktury do `application`.

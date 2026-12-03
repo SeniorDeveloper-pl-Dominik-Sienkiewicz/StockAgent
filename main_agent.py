@@ -250,7 +250,6 @@ from src.infrastructure.adapters.write_guard import (
     ReadOnlyAttestationPublisher,
     ReadOnlyRepository,
 )
-from src.infrastructure.adapters.xgboost_local import XGBoostAdapter, load_challenger
 from src.infrastructure.error_provider import provider_of
 from src.infrastructure.llm.local_stub import LocalStubLLMAdapter
 from src.infrastructure.logging_setup import configure_logging, symbol_context
@@ -1505,6 +1504,8 @@ def build_shadow_setup(settings: Settings) -> ShadowSetup | None:
     wypada w `load_challenger` z wpisem w logu. Zero płatnych wywołań."""
     if not settings.shadow_predictions_enabled:
         return None
+    from src.infrastructure.adapters.xgboost_local import load_challenger
+
     challengers = tuple(
         challenger
         for spec in settings.ml_challengers
@@ -1836,6 +1837,8 @@ def build_agent_graph_deps(
         if tool_use_port is not None and settings.crypto_tool_use_volatility_threshold is not None
         else None
     )
+    from src.infrastructure.adapters.xgboost_local import XGBoostAdapter
+
     return AgentGraphDeps(
         market_port=market_port,
         sentiment_port=paid.sentiment,

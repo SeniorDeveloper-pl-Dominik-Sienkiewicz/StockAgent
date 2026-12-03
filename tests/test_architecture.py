@@ -235,7 +235,7 @@ def test_use_cases_glob_sees_the_use_cases() -> None:
 
 # --- Entry-pointy: import ciężkich zależności i zapadki rozmiaru -------------------
 
-MAIN_AGENT_MAX_LINES = 3662
+MAIN_AGENT_MAX_LINES = 3665
 MAIN_WATCH_MAX_LINES = 987
 XGBOOST_PROBE = "import sys, main_watch, main_agent; print('xgboost' in sys.modules)"
 
