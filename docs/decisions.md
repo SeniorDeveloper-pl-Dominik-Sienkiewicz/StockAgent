@@ -566,6 +566,28 @@ a position closes from.
 
 **Guards** [`tests/application/test_close_expired_paper_trades.py`](../tests/application/test_close_expired_paper_trades.py) `test_a_failed_close_is_retried_next_run`, `test_a_failed_expiry_of_stale_predictions_is_logged_not_raised`, `test_stale_predictions_expire_with_the_ledger_off` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestExpiredPaperTrades::test_expired_prediction_closes_its_paper_trade` · [`tests/application/test_report_evidence.py`](../tests/application/test_report_evidence.py) `TestLedgerCurve::test_expired_close_stays_out_of_the_curve` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestPaperLedgerInGraph::test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction`
 
+### D-23 · Flags retire on a clock; B1 rolls out in four bundles
+
+**Date** 2026-12-04 · **Status** in force, refines DOC-19 · **Commits** `48bbfd3`
+
+The repository carried 105 `*_enabled` flags and no rule for when one stops being a flag: a flag
+that won its experiment stayed a branch in the code, and sixteen more waited for the end of
+EXP-02 and EXP-03 with no order. `AGENTS.md` now sets a clock. A flag on for 30 days with its
+migration applied is inlined; a flag off for 90 days is retired or gets a dated decision with a
+"Review by" date; a new flag fits only by retiring another, because `FLAG_BASELINE` (105, the
+`Settings` names ending `_enabled` without the two environment switches) is an equality that
+only falls. The sixteen waiting flags (the guard derives them from `config.toml`) are listed in
+Post-experiment rollout in four bundles, each started through its own EXP-05 experiment after
+2027-01-29: B1-A prediction text, B1-B memory, B1-C council prompt, B1-D input, settlement and
+ML serving. The first three are prompt parts that run one experiment at a time; B1-D needs a
+non-prompt arm.
+
+*Costs:* adding a flag now costs a retirement in the same commit, and a flag stuck waiting for a
+migration needs a dated decision rather than silence. *Gains:* the flag count stops growing
+unnoticed and no waiting flag is left without a slot.
+
+**Guards** [`tests/test_quality_gate_sync.py`](../tests/test_quality_gate_sync.py) `test_flag_count_only_falls` · [`tests/test_flag_rationale.py`](../tests/test_flag_rationale.py) `test_every_flag_waiting_for_the_experiments_has_a_rollout_slot`
+
 ## Post-experiment rollout
 
 The sixteen flags that wait for the end of EXP-02 and EXP-03 (2027-01-29) and the order they
