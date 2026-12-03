@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -20,14 +21,9 @@ import yaml
 ROOT = Path(__file__).parent.parent
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / "scripts" / "notify-failure.sh"
-ALERTED_WORKFLOWS = (
-    "fast_loop_12h.yml",
-    "slow_loop_weekly.yml",
-    "shock_watch_hourly.yml",
-    "db_migrate.yml",
-    "deadman_daily.yml",
-    "bot_poll.yml",
-)
+# Kanał alertu poza produkcyjnym: workflow → prefiks jego sekretów Resend. Smoke ma własne
+# sekrety SMOKE_* (CI-05), więc jego mail o porażce nie idzie na adres digestu.
+ALERT_SECRET_PREFIX = {"integration_smoke.yml": "SMOKE_"}
 
 FAKE_CURL = """#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_DIR/args"
@@ -38,17 +34,66 @@ done
 """
 
 
-@pytest.mark.parametrize("name", ALERTED_WORKFLOWS)
-def test_every_job_ends_with_a_failure_alert(name: str) -> None:
-    spec = yaml.safe_load((WORKFLOWS_DIR / name).read_text(encoding="utf-8"))
-    for job_name, job in spec["jobs"].items():
-        last = job["steps"][-1]
-        condition = str(last.get("if", ""))
-        assert "failure()" in condition and "cancelled()" in condition, (name, job_name)
-        assert "scripts/notify-failure.sh" in str(last.get("run", "")), (name, job_name)
-        env = last.get("env", {})
-        assert env.get("RESEND_API_KEY") == "${{ secrets.RESEND_API_KEY }}", (name, job_name)
-        assert env.get("DIGEST_TO_EMAIL") == "${{ secrets.DIGEST_TO_EMAIL }}", (name, job_name)
+def _triggers(spec: dict[Any, Any]) -> dict[str, Any]:
+    # PyYAML (YAML 1.1) czyta gołe `on:` jako klucz True.
+    triggers = spec.get("on", spec.get(True)) or {}
+    return triggers if isinstance(triggers, dict) else {}
+
+
+def _writes_to_the_database(spec: dict[Any, Any]) -> bool:
+    """Job produkcyjny: zapis do bazy (`DB_WRITES_ENABLED`) albo środowisko z DDL (BEZ-22)."""
+    for job in (spec.get("jobs") or {}).values():
+        if job.get("environment") == "production-db":
+            return True
+        for step in job.get("steps", []):
+            if str(dict(step.get("env") or {}).get("DB_WRITES_ENABLED", "")).lower() == "true":
+                return True
+    return False
+
+
+def _alerted_workflows() -> dict[str, dict[Any, Any]]:
+    """Workflowy z cronem albo z zapisem do bazy — każdy ich job musi alarmować o porażce."""
+    specs = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted(WORKFLOWS_DIR.glob("*.y*ml"))
+    }
+    return {
+        name: spec
+        for name, spec in specs.items()
+        if "schedule" in _triggers(spec) or _writes_to_the_database(spec)
+    }
+
+
+def _alert_violations(name: str, job_name: str, job: dict[str, Any]) -> list[str]:
+    steps = job.get("steps", [])
+    last = steps[-1] if steps else {}
+    condition = str(last.get("if", ""))
+    env = dict(last.get("env") or {})
+    prefix = ALERT_SECRET_PREFIX.get(name, "")
+    label = f"{name}:{job_name}"
+    violations = []
+    if not ("failure()" in condition and "cancelled()" in condition):
+        violations.append(f"{label}: ostatni krok bez `if: failure() || cancelled()`")
+    if "scripts/notify-failure.sh" not in str(last.get("run", "")):
+        violations.append(f"{label}: ostatni krok nie woła scripts/notify-failure.sh")
+    for key in ("RESEND_API_KEY", "DIGEST_TO_EMAIL"):
+        if env.get(key) != f"${{{{ secrets.{prefix}{key} }}}}":
+            violations.append(f"{label}: {key} nie z sekretu {prefix}{key}")
+    return violations
+
+
+def test_every_scheduled_workflow_is_alerted() -> None:
+    workflows = _alerted_workflows()
+    assert workflows, "żaden workflow z cronem ani zapisem — strażnik bez celu"
+
+    violations = [
+        violation
+        for name, spec in workflows.items()
+        for job_name, job in spec["jobs"].items()
+        for violation in _alert_violations(name, job_name, job)
+    ]
+
+    assert violations == [], violations
 
 
 def _run_script(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], Path]:
