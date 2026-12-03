@@ -566,6 +566,33 @@ a position closes from.
 
 **Guards** [`tests/application/test_close_expired_paper_trades.py`](../tests/application/test_close_expired_paper_trades.py) `test_a_failed_close_is_retried_next_run`, `test_a_failed_expiry_of_stale_predictions_is_logged_not_raised`, `test_stale_predictions_expire_with_the_ledger_off` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestExpiredPaperTrades::test_expired_prediction_closes_its_paper_trade` · [`tests/application/test_report_evidence.py`](../tests/application/test_report_evidence.py) `TestLedgerCurve::test_expired_close_stays_out_of_the_curve` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestPaperLedgerInGraph::test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction`
 
+## Post-experiment rollout
+
+The sixteen flags that wait for the end of EXP-02 and EXP-03 (2027-01-29) and the order they
+leave the waiting room in. EXP-05 runs one experiment per prompt part at a time, earliest
+2027-01-30, so the flags move in four bundles; a bundle is switched on only through its
+experiment, never by hand. `tests/test_flag_rationale.py` derives the waiting set from
+`config.toml` and fails when a waiting flag has no row here or a row names a flag that no longer waits.
+
+| Flag | Bundle | Part | Migration | Start condition | Metric |
+|---|---|---|---|---|---|
+| `prompt_delta_rounding_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `prompt_taint_fence_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `invalidation_level_enabled` | B1-A | prediction prompt | 074 | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `corporate_events_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `rag_exact_search_enabled` | B1-B | prediction prompt (memory) | 063 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `rag_point_in_time_enabled` | B1-B | prediction prompt (memory) | 076 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `batch_diagnosis_enabled` | B1-B | prediction prompt (memory) | none | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `diagnosis_judge_enabled` | B1-B | prediction prompt (memory), shadow only | 078 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `debate_mode_enabled` | B1-C | council prompt | 082 | after EXP-02 ends; may run beside B1-A | `council_hit_rate` |
+| `price_outlier_guard_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `split_detection_enabled` | B1-D | settlement | 062 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `edge_calendar_horizon_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `earnings_calendar_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `ml_sigma_target_enabled` | B1-D | ML serving | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `ml_settled_purge_enabled` | B1-D | ML serving | 050 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `shadow_prompt_variant_enabled` | B1-D | ML serving, shadow only | 083 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+
 ## Flag rationale
 
 Why each feature flag exists, what it replaced, what it costs and how its design was settled:

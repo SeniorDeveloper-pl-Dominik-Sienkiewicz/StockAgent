@@ -11,3 +11,6 @@ Work happens on a dated feature branch (`<type>/<description>-YYYY-MM-DD`, with 
 
 ### Recipe Changes Wait Behind an Off Flag
 While the prediction experiments recorded in `docs/decisions.md` run, every change to how a prediction is made or settled and every new database write goes behind a new flag that is off by default, so that behaviour and the email golden snapshot stay byte-identical with the flag off. Each new `Settings` field is classified exactly once: secret, outside the recipe, or part of the recipe hash.
+
+### Flags Retire on a Clock
+The thresholds are in `AGENTS.md` (§ Konfiguracja); this is the procedure. Retire one family of flags per commit: inline the winning behaviour (or delete the losing one), remove the `Settings` field, its `config.toml` entry and its `FLAG_REQUIRED_MIGRATION` entry, lower `FLAG_BASELINE` in `tests/test_quality_gate_sync.py` in the same commit, and close the flag's entry in `docs/decisions.md` (Flag rationale, and its row in Post-experiment rollout when it has one). A flag that cannot be retired on time gets a dated decision with a "Review by" date instead; a new flag is added only in the commit that retires another.
