@@ -1359,6 +1359,18 @@ class ReportNotifierPort(ABC):
     ) -> DeliveryStatus: ...
 
 
+class MultiChannelNotifierPort(ReportNotifierPort):
+    """Kanały push pod jednym portem. `send_report` zostaje ścisły (D-19: `FAILED`, gdy
+    padł którykolwiek kanał) dla raportu i recapu; `send_any` mówi, czy wiadomość doszła
+    choć jednym kanałem — tak liczy dostarczenie watch (ALR-14), żeby martwy kanał nie
+    zostawiał alertu bez stempla i nie ponawiał go co godzinę na żywym."""
+
+    @abstractmethod
+    def send_any(
+        self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
+    ) -> DeliveryStatus: ...
+
+
 class HeartbeatPort(ABC):
     """NIEZ-13: zewnętrzny watchdog żywotności cronów (np. healthchecks.io).
 

@@ -2,7 +2,8 @@
 
 Kontrakt dostarczenia watcha to at-least-once: push idzie PIERWSZY, stempel w bazie
 (`shock_alerts`, `price_level_alerts`, `prediction_logs.invalidation_alerted_at`)
-powstaje dopiero wtedy, gdy kanał zwrócił `SENT`. Push, który nie wyszedł, rzuca
+powstaje dopiero wtedy, gdy kanał zwrócił `SENT` — przy kilku kanałach push
+(`MultiChannelNotifierPort`) wystarczy jeden, który doręczył. Push, który nie wyszedł, rzuca
 `PushNotDelivered` (klasa taksonomii portów): pętla watcha liczy go jak błąd elementu,
 stempla nie ma, więc kolejny godzinny przebieg ponawia alert.
 
@@ -17,7 +18,12 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from src.application.errors import ProviderUnavailable
-from src.application.ports import CycleRun, ReportNotifierPort, RepositoryPort
+from src.application.ports import (
+    CycleRun,
+    MultiChannelNotifierPort,
+    ReportNotifierPort,
+    RepositoryPort,
+)
 from src.application.report_delivery import DeliveryStatus
 from src.domain.shock import ShockAlert
 
@@ -31,8 +37,10 @@ class PushNotDelivered(ProviderUnavailable):
 
 
 def push_alert(push: ReportNotifierPort, subject: str, body: str, *, silent: bool) -> None:
-    """Push alertu watcha; wszystko poza `SENT` rzuca `PushNotDelivered`."""
-    status = push.send_report(subject=subject, html_body=body, plain_text=body, silent=silent)
+    """Push alertu watcha; wszystko poza `SENT` rzuca `PushNotDelivered`. Kilka kanałów
+    liczy się jako dostarczenie, gdy doręczył którykolwiek (`send_any`)."""
+    send = push.send_any if isinstance(push, MultiChannelNotifierPort) else push.send_report
+    status = send(subject=subject, html_body=body, plain_text=body, silent=silent)
     if status is not DeliveryStatus.SENT:
         raise PushNotDelivered(f"push {subject!r} not delivered ({status})")
 
