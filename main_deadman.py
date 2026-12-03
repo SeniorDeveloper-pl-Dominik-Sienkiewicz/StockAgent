@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 
 from src.config import Settings
 from src.domain.liveness import FAST_LOOP_TRADING_DAY_SLOT, LivenessExpectation, overdue_jobs
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from src.infrastructure.logging_setup import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -63,12 +64,28 @@ def _render_database_alert(error: Exception) -> tuple[str, str]:
     return subject, body
 
 
+def _alert_without_channel(settings: Settings, subject: str) -> int:
+    """Alert bez kanału: przy włączonym mailu to awaria (exit 1, D-19), przy
+    wyłączonym tylko log — właściciel świadomie nie skonfigurował kanału."""
+    if settings.notifications_enabled:
+        logger.error("Deadman: mail włączony, ale brak kanału — alert nie wyszedł: %s", subject)
+        return 1
+    logger.warning("Deadman: nie skonfigurowano kanału, alert tylko w logu — %s", subject)
+    return 0
+
+
 def _send_alert(settings: Settings, subject: str, body: str) -> int:
-    """Jeden mail deadmana przez Resend; porażka wysyłki → exit 1 (alert workflowu)."""
+    """Jeden mail deadmana przez Resend; porażka wysyłki → exit 1 (alert workflowu).
+
+    D-19: `NullNotifier` przy włączonym mailu (brak sekretów Resend) też daje exit 1 —
+    alert, który nigdzie nie wyszedł, nie może wyglądać jak wysłany."""
     from main_agent import build_notifier
 
     try:
-        build_notifier(settings).send_report(subject=subject, html_body=body, plain_text=body)
+        notifier = build_notifier(settings)
+        if isinstance(notifier, NullNotifier):
+            return _alert_without_channel(settings, subject)
+        notifier.send_report(subject=subject, html_body=body, plain_text=body)
     except Exception:
         logger.exception("Deadman: wysyłka alertu padła — exit 1")
         return 1

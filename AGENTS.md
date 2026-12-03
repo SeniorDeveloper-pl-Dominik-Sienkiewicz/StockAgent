@@ -221,10 +221,12 @@ są zwolnione.
   **wszystkie** symbole padły (`src/domain/exit_policy.run_exit_code`, NIEZ-38); częściowa
   porażka to exit 0 i WARNING `PARTIAL_FAILURE_LOG`, w Slow Loopie także sam padnięty
   model wspólny. Niedostarczenie raportu (mail
-  Fast Loopa albo recap Slow Loopa, gdy kanał jest skonfigurowany) też zostawia exit 0,
+  Fast Loopa albo recap Slow Loopa, który padł, albo `NullNotifier` przy
+  `notifications_enabled = true`) też zostawia exit 0,
   ale nie jest ciche: `flag_undelivered_report` (`main_agent.py`) drukuje adnotację
   `::error title=StockAgent::Raport nie został dostarczony` i zapisuje alert CRITICAL
-  (`source` „Raport”) w `quota_alerts` (NIEZ-12).
+  (`source` „Raport”) w `quota_alerts` (NIEZ-12), a heartbeat pinguje `/fail`
+  (`LoopOutcome`, D-19). Deadman z `NullNotifier` przy włączonym mailu kończy exit 1.
 - **Błędy portów**: taksonomia `src/application/errors.py` (ARCH-33) — `PortError` →
   `ProviderUnavailable`, `QuotaExhausted`, `MalformedPayload`, `NotFound`. Adapter
   tłumaczy wyjątek dostawcy przez `as_port_error`, zachowując typ dostawcy. Nowy kod

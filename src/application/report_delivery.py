@@ -59,3 +59,23 @@ class DeliveryOutcome:
     def delivered(self) -> bool:
         """Mail cyklu wyszedł bez błędu (NIEZ-22/NIEZ-29)."""
         return self.report_sent and self.email_delivered
+
+
+def report_undelivered(outcome: DeliveryOutcome, *, notifications_enabled: bool) -> bool:
+    """D-19: raport nie dotarł do właściciela — mail padł, albo przy włączonym mailu
+    żaden kanał e-mail go nie wysłał (atrapa `NullNotifier` bez sekretów to nie cisza)."""
+    if not outcome.delivered:
+        return True
+    return notifications_enabled and not any(
+        c.channel is ReportChannel.EMAIL and c.status is DeliveryStatus.SENT
+        for c in outcome.channels
+    )
+
+
+@dataclass(frozen=True)
+class LoopOutcome:
+    """D-19: wynik przebiegu pętli dla heartbeatu (NIEZ-13). `report_delivered` zostaje
+    True, gdy pętla nie ma raportu albo przebieg skończył się przed jego wysyłką."""
+
+    exit_code: int
+    report_delivered: bool = True

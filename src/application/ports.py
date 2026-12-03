@@ -1348,8 +1348,9 @@ class HeartbeatPort(ABC):
 
     Watchdog na tym samym GitHub Actions umiera razem z nim, a GitHub wyłącza
     crony po 60 dniach bez aktywności repo — o ciszy musi powiedzieć ktoś z
-    zewnątrz. Entry point pinguje RAZ, na końcu przebiegu: `ok=True` = przebieg
-    zakończony kodem 0, `ok=False` = porażka. Brak pingu w oknie checku to alarm."""
+    zewnątrz. Entry point pinguje RAZ, na końcu przebiegu: `ok=True` = exit 0 i raport
+    przebiegu dostarczony (albo pętla nie ma raportu), `ok=False` = porażka albo
+    niedostarczony raport (D-19). Brak pingu w oknie checku to alarm."""
 
     @abstractmethod
     def ping(self, ok: bool) -> None: ...

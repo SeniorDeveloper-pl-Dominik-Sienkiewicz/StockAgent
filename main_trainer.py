@@ -42,6 +42,7 @@ from src.application.metering import BudgetedLLMPort, MeteredLLMPort, PaidCallAl
 from src.application.ml_features import feature_set_version
 from src.application.ports import LLMPort, ModelCatalogPort, RepositoryPort, UsageSink
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import LoopOutcome
 from src.application.report_ops import (
     render_challenger_verdicts_markdown,
     render_direction_variant_markdown,
@@ -101,6 +102,7 @@ from src.infrastructure.adapters.alpha_vantage_fundamentals import (
 from src.infrastructure.adapters.cached_earnings import CachedEarningsAdapter
 from src.infrastructure.adapters.cached_fundamentals import CachedFundamentalsAdapter
 from src.infrastructure.adapters.composite_notifier import CompositeNotifier
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from src.infrastructure.adapters.supabase_repo import SupabaseRepository
 from src.infrastructure.adapters.write_guard import ReadOnlyRepository
 from src.infrastructure.adapters.xgboost_local import XGBoostAdapter
@@ -337,6 +339,8 @@ class _TrainingTally:
     # ML-33: werdykt promocji challengerów (None = flaga off albo odczyt padł).
     challengers: tuple[ChallengerVerdict, ...] | None = None
     feature_store_refreshed: bool = True
+    # D-19: recap tygodnia dotarł do właściciela (albo nie miał wyjść) — dla heartbeatu.
+    recap_delivered: bool = True
     failures: int = 0
     total: int = 0
 
@@ -989,7 +993,7 @@ def _send_weekly_recap(
     repository: RepositoryPort,
     quota_monitor: QuotaMonitor,
     llm_port: LLMPort,
-) -> None:
+) -> bool:
     """R-17: niedzielna retrospektywa. Slow Loop chodzi co tydzień i dotąd NIE
     WYSYŁAŁ użytkownikowi nic. Koszt: dokładnie jedno wywołanie LLM tygodniowo
     (FIN-30: w tygodniowym budżecie Slow Loopa).
@@ -997,6 +1001,7 @@ def _send_weekly_recap(
     NIE wychodzi — przy chudym tygodniu recap robiłby dramat z szumu. FIN-26: z
     `cost_ledger_enabled` i `cycle_runs_enabled` mail niesie „💸 Koszt tygodnia”,
     a przy pominiętym recapie wychodzi sam rachunek tygodnia (bez LLM).
+    Zwraca False, gdy mail miał wyjść, a nie dotarł (D-19: heartbeat `/fail`).
     """
     now = datetime.now(UTC)
     # WIA-19: za flagą tydzień liczy się po chwili rozliczenia (migracja 029) —
@@ -1018,42 +1023,52 @@ def _send_weekly_recap(
             cost_since=cost_since,
         ).run(days=WEEKLY_RECAP_DAYS, since=since)
         cost = recap_result.get("cost")
-        if recap_result["status"] == "recap_ready":
-            recap = recap_result["recap"]
-            narrative = recap_result["narrative"]
-            build_notifier(settings, quota_monitor=quota_monitor).send_report(
-                subject="📅 Tydzień StockAgenta",
-                html_body=render_weekly_recap_html(recap, narrative, cost=cost),
-                plain_text=render_weekly_recap_text(recap, narrative, cost=cost),
-            )
-        elif cost is not None:
-            build_notifier(settings, quota_monitor=quota_monitor).send_report(
-                subject="💸 Koszt tygodnia StockAgenta",
-                html_body=render_weekly_cost_html(cost),
-                plain_text=render_weekly_cost_text(cost),
-            )
+        ready = recap_result["status"] == "recap_ready"
+        if ready or cost is not None:
+            notifier = build_notifier(settings, quota_monitor=quota_monitor)
+            # D-19: włączony mail bez kanału (brak sekretów Resend) to niedostarczenie.
+            if settings.notifications_enabled and isinstance(notifier, NullNotifier):
+                logger.error("Weekly recap: mail włączony, ale brak kanału — recap nie wyszedł")
+                flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+                return False
+            if ready:
+                recap = recap_result["recap"]
+                narrative = recap_result["narrative"]
+                notifier.send_report(
+                    subject="📅 Tydzień StockAgenta",
+                    html_body=render_weekly_recap_html(recap, narrative, cost=cost),
+                    plain_text=render_weekly_recap_text(recap, narrative, cost=cost),
+                )
+            elif cost is not None:
+                notifier.send_report(
+                    subject="💸 Koszt tygodnia StockAgenta",
+                    html_body=render_weekly_cost_html(cost),
+                    plain_text=render_weekly_cost_text(cost),
+                )
         logger.info("Weekly recap — %s", recap_result.get("status"))
     except Exception:
         logger.exception("Weekly recap failed — pomijam")
         # NIEZ-12: recap miał wyjść, a nie dotarł — widać to w UI Actions (exit 0 zostaje).
         flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+        return False
+    return True
 
 
 def main(settings: Settings | None = None) -> int:
     resolved = settings or Settings.from_env()
     configure_logging("main_trainer", resolved.secret_values())
-    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0).
+    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0 i recap dostarczony, D-19).
     return run_with_heartbeat(resolved, lambda: _run_with_summary(resolved))
 
 
-def _run_with_summary(settings: Settings) -> int:
+def _run_with_summary(settings: Settings) -> LoopOutcome:
     if refuses_stub_writes(settings):
-        return STUB_WRITES_REFUSED_EXIT_CODE
+        return LoopOutcome(STUB_WRITES_REFUSED_EXIT_CODE)
     tally = _TrainingTally()
     exit_code = _run_slow_loop(settings, tally)
     # NIEZ-22: liczby przebiegu na stronie runu (GitHub Actions), także po porażce.
     write_step_summary(tally.render)
-    return exit_code
+    return LoopOutcome(exit_code, tally.recap_delivered)
 
 
 def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
@@ -1106,7 +1121,9 @@ def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
     paid_llm = _SlowLoopPaidLLM(settings, quota_monitor, usage_ledger)
 
     if settings.weekly_recap_enabled:
-        _send_weekly_recap(settings, repository, quota_monitor, paid_llm.port_for(RECAP_JOB))
+        tally.recap_delivered = _send_weekly_recap(
+            settings, repository, quota_monitor, paid_llm.port_for(RECAP_JOB)
+        )
     if settings.batch_diagnosis_enabled:
         _run_batch_diagnosis(repository, paid_llm.port_for(BATCH_DIAGNOSIS_JOB))
     if settings.diagnosis_backfill_enabled:

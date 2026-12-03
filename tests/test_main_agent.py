@@ -19,6 +19,7 @@ from src.application.cycle_telemetry import CycleTelemetry
 from src.application.ports import PreviousVerdict, RepositoryPort
 from src.application.quota_monitor import QuotaMonitor
 from src.application.report_builder import ReportContext, SymbolResult
+from src.application.report_delivery import DeliveryOutcome
 from src.application.report_evidence import PaperCosts
 from src.application.report_regime import RegimeBanner
 from src.application.run_context import RunContext
@@ -6539,7 +6540,7 @@ class TestUndeliveredReportSignal:
             "main_agent.build_notifier",
             return_value=MagicMock() if notifier is None else notifier,
         )
-        mocker.patch("main_agent._dispatch_reports", return_value=delivered)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(delivered))
         return main_agent.main(settings), repository
 
     def test_undelivered_report_is_annotated_but_keeps_exit_zero(
@@ -6585,10 +6586,27 @@ class TestUndeliveredReportSignal:
     ) -> None:
         from src.infrastructure.adapters.resend_notifier import NullNotifier
 
+        settings.notifications_enabled = False
         _, repository = self._run_main(settings, mocker, delivered=False, notifier=NullNotifier())
 
         assert "::error" not in capsys.readouterr().out
         repository.save_quota_alert.assert_not_called()
+
+    def test_a_run_without_an_email_channel_with_mail_on_is_undelivered(
+        self,
+        settings: Settings,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: odwrócenie poprzedniego przypadku dla `notifications_enabled=True`.
+        from src.infrastructure.adapters.resend_notifier import NullNotifier
+
+        settings.notifications_enabled = True
+        _, repository = self._run_main(settings, mocker, delivered=True, notifier=NullNotifier())
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        repository.save_quota_alert.assert_called_once()
 
     def test_enabled_mail_without_secrets_is_flagged_undelivered(
         self,
@@ -6640,7 +6658,7 @@ class TestUndeliveredReportSignal:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=False)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(False))
 
         assert main_agent.main(settings) == 0
         assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
@@ -6664,7 +6682,7 @@ class TestCycleRunRecord:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {"llm": 1, "council_llm": 8}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=delivered)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(delivered))
         main_agent.main(settings, clock=lambda: self._STARTED_AT)
         return repository
 
@@ -6747,7 +6765,7 @@ class TestCycleRunRecord:
         fake_uc = MagicMock()
         fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         assert main_agent.main(settings) == 0
 
@@ -7719,7 +7737,7 @@ class TestAttestationRevealReconciliation:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         reveals = MagicMock()
         reveals.reconcile.side_effect = on_reconcile
         mocker.patch("main_agent.attestation_reveals", return_value=reveals)
@@ -7829,7 +7847,7 @@ class TestAttestationCycleRoot:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         mocker.patch("main_agent.attestation_reveals", return_value=MagicMock())
         mocker.patch("main_agent._analyze_symbols", side_effect=analyze)
         mocker.patch.dict(
@@ -7885,7 +7903,7 @@ class TestPublicStatusPage:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         mocker.patch("main_agent._analyze_symbols", return_value=([], 0, {}, {}))
         status = MagicMock()
         status.run.side_effect = lambda: calls.append("status")

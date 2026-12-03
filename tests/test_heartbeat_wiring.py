@@ -18,6 +18,7 @@ import pytest
 import main_agent
 import main_trainer
 from src.application.ports import HeartbeatPort
+from src.application.report_delivery import DeliveryOutcome
 from src.config import Settings
 from src.infrastructure.adapters.http_heartbeat import HttpHeartbeat, NullHeartbeat
 from tests.settings_kwargs import NO_ENV_FILE
@@ -77,7 +78,7 @@ class TestFastLoopHeartbeat:
         fake_uc = MagicMock()
         fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         assert main_agent.main(settings) == 0
 
@@ -89,7 +90,7 @@ class TestFastLoopHeartbeat:
         fake_uc = MagicMock()
         fake_uc.run.side_effect = RuntimeError("API down")
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         assert main_agent.main(settings) == 1
 
@@ -125,7 +126,7 @@ class TestFastLoopHeartbeat:
         fake_uc = MagicMock()
         fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         with caplog.at_level(logging.WARNING, logger="main_agent"):
             assert main_agent.main(settings) == 0

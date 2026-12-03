@@ -85,6 +85,7 @@ from src.application.ports import (
     RepositoryPort,
 )
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import LoopOutcome
 from src.application.report_formatting import format_local
 from src.application.report_ops import render_watch_summary_markdown
 from src.config import Settings
@@ -916,8 +917,8 @@ def main(settings: Settings | None = None) -> int:
     # Import lokalny — reguła pingu żyje w DI Containerze Fast Loopa.
     from main_agent import run_with_heartbeat
 
-    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0).
-    return run_with_heartbeat(resolved, lambda: _run_watch(resolved))
+    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0; watch nie ma raportu).
+    return run_with_heartbeat(resolved, lambda: LoopOutcome(_run_watch(resolved)))
 
 
 def _run_watch(settings: Settings) -> int:

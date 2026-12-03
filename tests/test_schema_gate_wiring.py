@@ -21,6 +21,7 @@ import main_trainer
 import main_watch
 from src.application.errors import NotFound
 from src.application.ports import RepositoryPort
+from src.application.report_delivery import DeliveryOutcome
 from src.application.schema_gate import SCHEMA_ALERT_SOURCE
 from src.config import Settings
 from src.domain.quota import QuotaSeverity
@@ -82,7 +83,7 @@ class _FastLoop:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         self.build_use_case = mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         self.settings = settings
 
     def run(self) -> int:

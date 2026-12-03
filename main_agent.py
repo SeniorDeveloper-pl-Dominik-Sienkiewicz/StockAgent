@@ -94,7 +94,9 @@ from src.application.report_delivery import (
     ChannelDelivery,
     DeliveryOutcome,
     DeliveryStatus,
+    LoopOutcome,
     ReportChannel,
+    report_undelivered,
 )
 from src.application.report_evidence import (
     PaperCosts,
@@ -2713,13 +2715,13 @@ def _dispatch_reports(
     context: ReportContext,
     legacy_push_notifier: ReportNotifierPort | None = None,
     cycle_symbols: list[str] | None = None,
-) -> bool:
+) -> DeliveryOutcome:
     """Faza wysyłki: złożenie raportu (`ReportAssembler`) i rozesłanie
     (`deliver_report`) — pojedynczo albo per subskrybent (raport tnięty do jego
     watchlisty). Cała faza jest best-effort: błąd wysyłki nie psuje exit-code cyklu.
 
-    Zwraca, czy mail wyszedł bez błędu (NIEZ-22/NIEZ-29: step summary i `cycle_runs`).
-    False także wtedy, gdy raport nie powstał, bo padło coś przed wysyłką.
+    Zwraca wynik kanał po kanale (NIEZ-22/NIEZ-29: step summary i `cycle_runs`);
+    `delivered` jest False także wtedy, gdy raport nie powstał przed wysyłką.
 
     `cycle_symbols` (FIN-34) to symbole, które TEN cykl wycenił w grafie; None =
     cała watchlista. W dzień zamknięcia NYSE to samo krypto, więc trzymane akcje
@@ -2764,7 +2766,7 @@ def _dispatch_reports(
         all_symbols=all_symbols,
         legacy_push_notifier=legacy_push_notifier,
         persisted_alerts=persisted_alerts,
-    ).delivered
+    )
 
 
 def deliver_report(
@@ -3158,18 +3160,20 @@ def write_step_summary(render: Callable[[], str]) -> None:
 
 
 def _report_delivery(
-    delivered: bool,
+    outcome: DeliveryOutcome,
     *,
     notifier: ReportNotifierPort,
     subscribers: Sequence[Subscriber],
     settings: Settings,
 ) -> bool | None:
-    """NIEZ-22: czy mail cyklu wyszedł; None = przebieg bez kanału e-mail
-    (`NullNotifier` i brak fan-outu do subskrybentów) — nic nie miało wyjść."""
+    """NIEZ-22: czy mail cyklu wyszedł; None = mail wyłączony i przebieg bez kanału
+    e-mail (`NullNotifier`, brak fan-outu) — nic nie miało wyjść. Przy włączonym
+    mailu `NullNotifier` (brak sekretów) to raport niedostarczony (D-19)."""
     fan_out = bool(subscribers) and bool(settings.resend_api_key)
-    if not fan_out and isinstance(notifier, NullNotifier):
+    enabled = settings.notifications_enabled
+    if not fan_out and isinstance(notifier, NullNotifier) and not enabled:
         return None
-    return delivered
+    return not report_undelivered(outcome, notifications_enabled=enabled)
 
 
 # NIEZ-12: adnotacja GitHub Actions widoczna w UI przebiegu (exit code zostaje 0).
@@ -3262,19 +3266,20 @@ def ping_heartbeat(settings: Settings, *, ok: bool) -> None:
         logger.warning("Heartbeat ping failed — run result unchanged: %s", exc)
 
 
-def run_with_heartbeat(settings: Settings, run: Callable[[], int]) -> int:
-    """NIEZ-13: przebieg entry pointa z pingiem heartbeatu na końcu (ok = exit 0).
+def run_with_heartbeat(settings: Settings, run: Callable[[], LoopOutcome]) -> int:
+    """NIEZ-13: przebieg entry pointa z pingiem heartbeatu na końcu; ok = exit 0
+    i raport dostarczony (D-19). Zwraca sam kod wyjścia przebiegu.
 
     Wyjątek przebiegu pinguje porażkę i leci dalej — job w Actions i tak pada,
     a watchdog dowiaduje się od razu, nie po oknie checku. Wspólne dla Fast
     Loopa, Slow Loopa i shock watcha."""
     try:
-        exit_code = run()
+        outcome = run()
     except Exception:
         ping_heartbeat(settings, ok=False)
         raise
-    ping_heartbeat(settings, ok=exit_code == 0)
-    return exit_code
+    ping_heartbeat(settings, ok=outcome.exit_code == 0 and outcome.report_delivered)
+    return outcome.exit_code
 
 
 def main(settings: Settings | None = None, *, clock: Callable[[], datetime] = _utc_now) -> int:
@@ -3351,7 +3356,7 @@ def gate_flags_by_schema(
     return gated, rebuild(gated)
 
 
-def _run_fast_loop_metered(settings: Settings, clock: Callable[[], datetime]) -> int:
+def _run_fast_loop_metered(settings: Settings, clock: Callable[[], datetime]) -> LoopOutcome:
     """NIEZ-24: przebieg z jednym miernikiem żądań HTTP — liczy każdą sesję
     `build_session()` adapterów, bez zmian w ich kodzie."""
     meter = HttpCallMeter()
@@ -3363,11 +3368,11 @@ def _run_fast_loop(
     settings: Settings,
     clock: Callable[[], datetime],
     http_meter: HttpCallMeter | None = None,
-) -> int:
+) -> LoopOutcome:
     """Jeden przebieg Fast Loopa; kod wyjścia jak `main()` (0 / 1 / 2).
     `http_meter` (NIEZ-24) trafia do telemetrii cyklu, a z niej do step summary."""
     if refuses_stub_writes(settings):
-        return STUB_WRITES_REFUSED_EXIT_CODE
+        return LoopOutcome(STUB_WRITES_REFUSED_EXIT_CODE)
     # FIN-34: w dzień zamknięcia NYSE ceny akcji stoją — akcje nie idą do grafu.
     # Krypto handluje w święta, więc idzie normalnie; bez krypto nie ma czego
     # analizować, więc przebieg kończy się przed budową adapterów i bez maila.
@@ -3377,7 +3382,7 @@ def _run_fast_loop(
             "%s — akcje pominięte, brak krypto: przebieg kończy się bez analizy i bez maila",
             closure,
         )
-        return 0
+        return LoopOutcome(0)
     if closure is not None:
         logger.info(STOCKS_SKIPPED_LOG, closure, len(settings.symbols), settings.crypto_symbols)
     stock_symbols = [] if closure is not None else list(settings.symbols)
@@ -3416,7 +3421,7 @@ def _run_fast_loop(
     if http_meter is not None:
         use_case.telemetry.bind_http_meter(http_meter)
     if settings.db_writes_enabled and prediction_columns_missing(repository, use_case):
-        return 1
+        return LoopOutcome(1)
     # WIA-15: stempel `revealed_at` tylko dla revealów, które przeżyły push poprzedniego
     # runu — są w checkoucie `attestation-log` zrobionym przed krokiem agenta.
     if settings.attestation_enabled:
@@ -3571,7 +3576,7 @@ def _run_fast_loop(
     publish_paper_ledger_head(settings, repository, today=started_at.date())
 
     # ---- Wysyłka raportu ----
-    delivered = _dispatch_reports(
+    outcome = _dispatch_reports(
         results=results,
         started_at=started_at,
         duration=duration,
@@ -3606,7 +3611,7 @@ def _run_fast_loop(
         ),
     )
     report_delivery = _report_delivery(
-        delivered, notifier=notifier, subscribers=subscribers, settings=settings
+        outcome, notifier=notifier, subscribers=subscribers, settings=settings
     )
     if report_delivery is False:
         flag_undelivered_report(quota_monitor, now=clock(), repository=repository)
@@ -3650,7 +3655,7 @@ def _run_fast_loop(
     total = len(eligible)
     if is_partial_failure(failures, total):
         logger.warning(PARTIAL_FAILURE_LOG, "Fast Loop", failures, total)
-    return run_exit_code(failures, total)
+    return LoopOutcome(run_exit_code(failures, total), report_delivery is not False)
 
 
 if __name__ == "__main__":
