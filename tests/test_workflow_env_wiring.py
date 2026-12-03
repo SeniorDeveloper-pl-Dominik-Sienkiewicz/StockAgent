@@ -745,6 +745,10 @@ def test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter(
     trenera (sekret → atrapa testowa, literał zostaje) i patrzy, jaki klucz dostaje adapter."""
     import main_trainer
     from src.application.quota_monitor import QuotaMonitor
+    from src.application.use_cases.reference_signal import (
+        ReferenceSignalSummary,
+        RunReferenceSignalUseCase,
+    )
     from src.infrastructure.adapters.finnhub_api import FinnhubAdapter
     from src.infrastructure.adapters.in_memory_repo import InMemoryRepository
     from tests.entrypoint_support import isolated_settings
@@ -758,6 +762,15 @@ def test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter(
     assert settings.reference_signal_enabled, "config.toml wyłączył krok sygnału referencyjnego"
     constructed = mocker.spy(FinnhubAdapter, "__init__")
     mocker.patch("main_trainer.build_push_channels", return_value=[])
+    # Adapter powstaje w `build_market_port`, przed `run`: przebieg po ~42 symbolach z
+    # ponowieniami przy zablokowanych socketach nic tu nie dowodzi, a kosztował ~64 s.
+    mocker.patch.object(
+        RunReferenceSignalUseCase,
+        "run",
+        return_value=ReferenceSignalSummary(
+            reads=0, calls=0, abstained=0, hits=0, misses=0, expired=0, failures=0, total=0
+        ),
+    )
 
     main_trainer._run_reference_signal(settings, InMemoryRepository(), QuotaMonitor())
 
