@@ -13,7 +13,7 @@ należą do warstw wyżej.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -170,4 +170,18 @@ def tally_outcomes(outcomes: Iterable[ReferenceOutcome]) -> ReferenceTally:
         hits=counted.count(ReferenceOutcome.HIT),
         misses=counted.count(ReferenceOutcome.MISS),
         expired=counted.count(ReferenceOutcome.EXPIRED),
+    )
+
+
+def providers_with_every_symbol_failed(
+    routed: Mapping[str, Sequence[str]], failed: Collection[str]
+) -> tuple[str, ...]:
+    """D-18: dostawcy, którym padły WSZYSTKIE przypisane symbole, w kolejności `routed`.
+
+    Dostawca bez symboli nie liczy się jako padły — pusta grupa to brak pracy,
+    nie awaria klucza ani usługi."""
+    return tuple(
+        provider
+        for provider, symbols in routed.items()
+        if symbols and all(symbol in failed for symbol in symbols)
     )

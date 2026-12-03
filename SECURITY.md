@@ -150,7 +150,7 @@ carries the shape of a key. What each workflow runs and when is in the
 |---|---|---|---|---|
 | `OPENAI_API_KEY` | Fast Loop, Slow Loop | Embeddings, the advisory council and the fallback main analysis; paid | OpenAI platform, project key | Create a key, sync, delete the old key |
 | `ANTHROPIC_API_KEY` | Fast Loop, Slow Loop | The main analysis; paid | Anthropic Console | Create a key, sync, delete the old key |
-| `FINNHUB_API_KEY` | Fast Loop, Shock Watch | Stock quotes, analyst consensus, earnings calendar; personal-use plan | Finnhub dashboard | Regenerate the key in the dashboard, sync |
+| `FINNHUB_API_KEY` | Fast Loop, Shock Watch, Slow Loop | Stock quotes, analyst consensus, earnings calendar; personal-use plan | Finnhub dashboard | Regenerate the key in the dashboard, sync |
 | `ALPHA_VANTAGE_API_KEYS` | Fast Loop, Slow Loop | News, sentiment, fundamentals and earnings; a comma-separated list, each key with its own daily quota, masked one by one in the job log | Alpha Vantage, one free key per address | Request a new key, replace it in the list, sync |
 | `FRED_API_KEY` | Fast Loop | Yield curve and macro series; read-only, free | FRED account (Federal Reserve Bank of St. Louis) | Request a key in the account, sync, delete the old key |
 | `SUPABASE_URL` | Fast Loop, Slow Loop, Shock Watch, Deadman, Public Scorecard, Telegram bot | Address of the project's API; not a credential on its own | Supabase project | Changes only with a new project |

@@ -91,6 +91,7 @@ from src.domain.finops import slow_loop_paid_budget
 from src.domain.fundamentals_refresh import refresh_budget, select_refresh_batch
 from src.domain.promotion import ChallengerVerdict
 from src.domain.quota import QuotaAlert, QuotaSeverity
+from src.domain.reference_signal import providers_with_every_symbol_failed
 from src.infrastructure.adapters.age_archive import AgeEncryptedArchive, is_age_recipient
 from src.infrastructure.adapters.alert_notifier import DelegatingAlertNotifier
 from src.infrastructure.adapters.alpha_vantage_earnings import AlphaVantageEarningsAdapter
@@ -631,28 +632,84 @@ def _reference_universe(settings: Settings) -> list[str]:
     return [symbol for symbol in trained if symbol not in unsupported]
 
 
+# D-18: źródło alertu o sygnale referencyjnym w `quota_alerts` i nazwa dostawcy w adnotacji.
+REFERENCE_ALERT_SOURCE = "Sygnał referencyjny"
+REFERENCE_PROVIDER_FINNHUB = "Finnhub"
+REFERENCE_PROVIDER_COINGECKO = "CoinGecko"
+
+
+def _reference_provider_symbols(settings: Settings, universe: list[str]) -> dict[str, list[str]]:
+    """D-18: symbole sygnału referencyjnego wg dostawcy ceny — akcje czyta Finnhub,
+    krypto CoinGecko (routing `build_market_port`)."""
+    in_universe = set(universe)
+    return {
+        REFERENCE_PROVIDER_FINNHUB: [s for s in settings.symbols if s in in_universe],
+        REFERENCE_PROVIDER_COINGECKO: [s for s in settings.crypto_symbols if s in in_universe],
+    }
+
+
+def _alert_failed_reference_providers(
+    settings: Settings, quota_monitor: QuotaMonitor, providers: tuple[str, ...], now: datetime
+) -> None:
+    """D-18: dostawca bez ani jednej ceny to awaria klucza albo usługi, nie szum
+    pojedynczego symbolu — adnotacja `::error` i CRITICAL w `quota_alerts` (banner
+    maila, push), exit code treningu bez zmian. Nazwa dostawcy, nigdy symbol."""
+    alerts: list[QuotaAlert] = []
+    for provider in providers:
+        message = f"Sygnał referencyjny: padły wszystkie symbole dostawcy {provider}"
+        print(f"::error title=StockAgent::{message}", flush=True)
+        alert = QuotaAlert(
+            source=REFERENCE_ALERT_SOURCE,
+            severity=QuotaSeverity.CRITICAL,
+            message=f"{message} — tydzień bez odczytów i rozliczeń reguły referencyjnej.",
+            action=(
+                f"Sprawdź klucz i limit dostawcy {provider} oraz log kroku sygnału "
+                "referencyjnego w GitHub Actions."
+            ),
+            occurred_at=now,
+        )
+        quota_monitor.record(alert)
+        alerts.append(alert)
+    _push_critical_alerts(settings, alerts)
+
+
 def _run_reference_signal(
-    settings: Settings, repository: RepositoryPort, now: datetime | None = None
+    settings: Settings,
+    repository: RepositoryPort,
+    quota_monitor: QuotaMonitor,
+    now: datetime | None = None,
 ) -> None:
     """WIA-24: darmowy sygnał referencyjny raz na przebieg (za flagą, migracja 042).
 
     Cena z routera darmowych źródeł Fast Loopa (Finnhub /quote, CoinGecko) — zero
     płatnych portów. Zapis przez repozytorium Slow Loopa, więc lokalnie (BEZ-08)
     `ReadOnlyRepository` go pomija. Best-effort: błąd kroku nie zmienia exit code'u
-    treningu."""
+    treningu, ale dostawca, któremu padły wszystkie symbole (albo cały krok), dostaje
+    głośny alert (D-18)."""
     if not settings.reference_signal_enabled:
         return
+    moment = now or datetime.now(UTC)
+    universe = _reference_universe(settings)
+    routed = _reference_provider_symbols(settings, universe)
     # Import lokalny — fabryka darmowych cen żyje w DI Containerze Fast Loopa.
     from main_agent import build_market_port
 
     try:
         summary = RunReferenceSignalUseCase(
             market=build_market_port(settings), repository=repository
-        ).run(_reference_universe(settings), now=now)
+        ).run(universe, now=moment)
     except Exception:
         logger.exception("Reference signal failed — pomijam")
+        _alert_failed_reference_providers(
+            settings,
+            quota_monitor,
+            tuple(provider for provider, symbols in routed.items() if symbols),
+            moment,
+        )
         return
     logger.info("Reference signal — %s", summary)
+    failed = providers_with_every_symbol_failed(routed, summary.failed_symbols)
+    _alert_failed_reference_providers(settings, quota_monitor, failed, moment)
 
 
 # NIEZ-19: pewność (migracja 016) jest zawsze; przepis (030) tylko przy jego zapisie.
@@ -1034,7 +1091,7 @@ def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
     _evaluate_direction_variant(settings, use_case, trainable, tally)
     _review_challengers(settings, repository, tally)
     tally.failures, tally.total = failures, len(trainable) + 1
-    _run_reference_signal(settings, repository)
+    _run_reference_signal(settings, repository, quota_monitor)
     _run_output_drift(settings, quota_monitor)
     _run_model_probe(settings, quota_monitor)
     _report_db_size(settings, repository)

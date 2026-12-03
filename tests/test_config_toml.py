@@ -13,7 +13,7 @@ from typing import Any, get_args
 
 import pytest
 
-from src.config import SECRET_SETTINGS_FIELDS, Settings
+from src.config import SECRET_SETTINGS_FIELDS, TOML_HELD_SECRET_FIELDS, Settings
 
 CONFIG_TOML = Path(__file__).parent.parent / "config.toml"
 # Pierwszy cykl Fast Loopa po wznowieniu crona 2026-10-23 (poniedziałek).
@@ -158,9 +158,6 @@ def test_unknown_toml_key_is_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path:
         make_settings(**_REQUIRED_SECRETS)
 
 
-# D-18: pola z `SECRET_SETTINGS_FIELDS`, które commitowany `config.toml` trzyma świadomie —
-# wartości niesekretne (nagłówek SEC z adresem kontaktowym, nadawca maila).
-TOML_HELD_SECRET_FIELDS = frozenset({"edgar_user_agent", "digest_from_email"})
 _FORBIDDEN_IN_TOML = sorted(SECRET_SETTINGS_FIELDS - TOML_HELD_SECRET_FIELDS)
 
 

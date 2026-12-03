@@ -102,8 +102,9 @@ jobs:
           DIGEST_TO_EMAIL:   ${{ secrets.DIGEST_TO_EMAIL }}
           # Odświeżanie fundamentów pyta Alpha Vantage — potrzebny prawdziwy klucz.
           ALPHA_VANTAGE_API_KEYS: ${{ secrets.ALPHA_VANTAGE_API_KEYS }}
-          # Dummy — trener nie pyta Finnhuba, ale Settings wymaga pola.
-          FINNHUB_API_KEY: unused-in-slow-loop
+          # WIA-24: sygnał referencyjny czyta ceny akcji z Finnhub /quote — potrzebny
+          # prawdziwy klucz (placeholder dawał 401 na każdy symbol, D-18).
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           # NIEZ-13: zewnętrzny heartbeat (np. healthchecks.io) — ping na koniec przebiegu,
           # porażka → <URL>/fail. Brak sekretu = pusty string = NullHeartbeat (zero requestów).
           HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}
