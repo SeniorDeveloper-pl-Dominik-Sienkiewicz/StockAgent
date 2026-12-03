@@ -422,6 +422,34 @@ Python 3.12.
 
 **Guards** [`tests/test_dependency_bounds.py`](../tests/test_dependency_bounds.py) `test_requires_python_promises_only_the_tested_minor` · [`tests/test_main_tools.py`](../tests/test_main_tools.py) `test_every_subcommand_renders_its_help`
 
+### D-18 · Reference-signal alert per provider
+
+**Date** 2026-12-03 · **Status** in force · **Commits** `a89aafa`, `f820e7f`
+
+The Slow Loop's reference signal (WIA-24) reads stock prices from Finnhub and coin prices from
+CoinGecko, and each symbol that fails is only a log line, so a provider that failed for every
+symbol left a week without reads or settlements and nobody saw it. The trainer step had also
+kept a placeholder `FINNHUB_API_KEY` (`unused-in-slow-loop`) from before the signal existed, and
+Finnhub rejects it on every request. The step now maps the real secret, and the accessors that
+hand a key to an adapter (`require_openai_api_key`, `require_finnhub_api_key`,
+`require_alpha_vantage_api_keys`) refuse any `unused-in-*` value. The alert fires when every
+symbol routed to one provider failed, not when all symbols failed: Finnhub carries the equities
+and CoinGecko the coins, so a dead stock key is not hidden by two healthy coins. It prints
+`::error title=StockAgent::Sygnał referencyjny: padły wszystkie symbole dostawcy <provider>` and
+records one `CRITICAL` alert with the source `Sygnał referencyjny` in the run's quota monitor, so
+the mail banner, `quota_alerts` and the push channel carry it; a failure of the whole step alerts
+every provider that has symbols. The exit code stays as it was, in line with the resilience rule
+that one failed source does not fail the run. The same change makes `config.toml` refuse any field
+of `SECRET_SETTINGS_FIELDS` except `edgar_user_agent` and `digest_from_email`, which it holds as
+non-secret values.
+
+*Costs:* a Finnhub outage or a revoked key now turns the Slow Loop run's annotations red and pushes
+a message each week; a workflow that needs a real key must map it, since a placeholder no longer
+starts the adapter. *Gains:* the weekly benchmark cannot go dark unseen, and a secret pasted into
+`config.toml` stops the start instead of entering the repository.
+
+**Guards** [`tests/test_reference_signal_wiring.py`](../tests/test_reference_signal_wiring.py) `test_every_equity_failing_raises_a_critical_reference_alert` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `test_trainer_hands_its_quota_monitor_to_the_reference_signal` · [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_any_secret_field_in_config_toml_is_refused`
+
 ## Flag rationale
 
 Why each feature flag exists, what it replaced, what it costs and how its design was settled:
