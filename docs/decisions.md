@@ -204,7 +204,7 @@ non-secret configuration leaks into a workflow.
 for that reason). *Gains:* one versioned, reviewed, validated source, and a diff that shows
 what changed between two runs.
 
-**Guards** [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_every_real_config_toml_key_is_a_settings_field`, `test_unknown_toml_key_is_rejected` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_no_non_secret_config_leaks_into_workflow`
+**Guards** [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_every_real_config_toml_key_is_a_settings_field`, `test_unknown_toml_key_is_rejected` · [`tests/test_entrypoint_env_smoke.py`](../tests/test_entrypoint_env_smoke.py) `test_every_workflow_step_builds_its_entry_point_without_placeholders`
 
 ### D-8 · The owner's six decisions after the 2026-10-15 audit
 

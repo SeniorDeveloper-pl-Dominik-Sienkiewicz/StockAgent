@@ -69,7 +69,9 @@ def test_bot_does_not_ping_the_loop_heartbeat() -> None:
 
 
 def test_without_secrets_every_later_step_is_skipped() -> None:
-    first, *rest = _steps()
+    # BEZ-20: harden-runner stoi przed sprawdzeniem sekretów — tylko audytuje ruch joba.
+    hardening, first, *rest = _steps()
+    assert str(hardening.get("uses", "")).startswith("step-security/harden-runner@")
     work = [step for step in rest if "failure()" not in str(step.get("if", ""))]
 
     assert first.get("id") == "secrets"
