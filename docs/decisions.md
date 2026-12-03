@@ -476,6 +476,30 @@ and every job reports a missing channel the same way.
 
 **Guards** [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `TestDeliveryAwareHeartbeat::test_an_undelivered_report_pings_failure_while_exit_stays_zero`, `TestDeliveryAwareHeartbeat::test_a_run_ending_before_delivery_pings_success` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestUndeliveredReportSignal::test_enabled_mail_without_secrets_is_flagged_undelivered` · [`tests/application/test_report_delivery.py`](../tests/application/test_report_delivery.py) `TestReportUndelivered::test_skipped_email_with_notifications_on_is_undelivered` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestWeeklyRecapWiring::test_undelivered_recap_pings_heartbeat_failure` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_overdue_job_with_notifications_on_and_no_channel_exits_one`
 
+### D-20 · Strong consensus needs a quorum of answers
+
+**Date** 2026-12-03 · **Status** in force, refines MAIL-12 · **Commits** `fa58ebb`, `1fc0394`
+
+`CouncilVerdict.has_strong_consensus()` read only `consensus_strength`, which is computed from the
+votes that came back. When six of seven personas failed (`failed_personas`, MAIL-12), the one
+answer was unanimous with itself, so the email led with "SILNY KONSENSUS" and "rada zgodna", and
+the sizing band could widen, on a single voice. The verdict is now strong only when at least
+⌈N/2⌉ of the N personas called in the cycle answered (`has_quorum`) and the strength reaches the
+threshold; the badge, the lead and subject, and the sizing band (`suggest_band(quorum_met=...)`)
+read that verdict. The quorum gates only this verdict: `consensus_strength`, the
+`council_verdict` JSONB, the attestation payload, the EXP-02 metric and `config_hash` stay as
+they were, so no stored or signed value and no experiment arm changes. The same change makes the
+cycle's paid-call ceiling (FIN-12) cover the mistake diagnosis: over the ceiling reflect stores
+`DIAGNOSIS_CAPPED_INSIGHT`, which the diagnosis repayment (WIA-53) picks up later, instead of
+paying; and an embedding that failed in predict is not retried in save for the same symbol, with
+the graph catching `PortError` from the OpenAI embeddings adapter (ARCH-33).
+
+*Costs:* a partly failed council no longer earns the badge or a wider band even when its answers
+agree, and a capped diagnosis waits for the weekly repayment. *Gains:* the email cannot present
+one surviving voice as the council's agreement, and the cycle ceiling holds for every paid call.
+
+**Guards** [`tests/domain/test_council.py`](../tests/domain/test_council.py) `TestConsensusQuorum::test_strong_consensus_needs_a_quorum_of_answers`, `TestConsensusQuorum::test_quorum_leaves_consensus_strength_unchanged` · [`tests/application/test_report_signals.py`](../tests/application/test_report_signals.py) `TestBuildTradeSignalsSizeBand::test_council_below_quorum_gives_starter_band` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestReflectMistakeDiagnosisGatedByVolatility::test_reflect_diagnosis_respects_cycle_cap`, `TestEmbeddingPersistence::test_embedding_failure_is_attempted_once_per_symbol` · [`tests/infrastructure/test_openai_embeddings.py`](../tests/infrastructure/test_openai_embeddings.py) `TestRetryAndQuota::test_exhausted_rate_limit_raises_quota_exhausted`
+
 ## Flag rationale
 
 Why each feature flag exists, what it replaced, what it costs and how its design was settled:
