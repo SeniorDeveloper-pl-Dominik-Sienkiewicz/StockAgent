@@ -58,7 +58,9 @@ Użycie:
 from __future__ import annotations
 
 import logging
+import os
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -88,6 +90,13 @@ from src.application.quota_monitor import QuotaMonitor
 from src.application.report_delivery import LoopOutcome
 from src.application.report_formatting import format_local
 from src.application.report_ops import render_watch_summary_markdown
+from src.application.run_context import RunContext
+from src.application.watch_delivery import (
+    push_invalidation_alert,
+    push_price_level_alert,
+    push_shock_alert,
+    watch_cycle_run,
+)
 from src.config import Settings
 from src.domain.asset import Asset, PriceDelta
 from src.domain.exit_policy import (
@@ -347,23 +356,6 @@ def _daily_change_basis(asset: Asset) -> str:
     return ROLLING_24H_BASIS if asset.asset_type is AssetType.CRYPTO else PREVIOUS_CLOSE_BASIS
 
 
-def _persist_shock_alert(
-    repository: RepositoryPort, symbol: str, today: date, alert: ShockAlert, level: int = 1
-) -> None:
-    """Persystencja PO wysyłce (at-least-once, ALR-14) — lepiej wysłać dwa razy niż
-    zgubić alert przy padzie bazy. UNIQUE(symbol, alert_date) blokuje duplikat
-    WIERSZA, nie drugiego pusha: kolizja albo błąd zapisu kończą się logiem.
-    Szczebel 1 idzie bez `level` (DEFAULT 081), więc zapis bez drabiny jest jak dotąd."""
-    delta, direction = float(alert.delta.fraction), alert.direction.value
-    try:
-        if level == 1:
-            repository.save_shock_alert(symbol, today, delta, direction)
-        else:
-            repository.save_shock_alert(symbol, today, delta, direction, level=level)
-    except Exception:
-        logger.exception("Failed to persist shock alert for %s", symbol)
-
-
 def _sent_levels(
     repository: RepositoryPort, today: date, *, enabled: bool
 ) -> dict[str, tuple[SentShockLevel, ...]] | None:
@@ -493,17 +485,12 @@ def _portfolio_shock_step(
     if push_notifier is None:
         logger.error("Shock watch: szok portfela wykryty, ale brak kanału push")
         return 0
-    subject, body = _render_portfolio_alert(
+    message = _render_portfolio_alert(
         shock, detected_at=moment, display_timezone=settings.display_timezone
     )
-    push_notifier.send_report(subject=subject, html_body=body, plain_text=body, silent=silent)
     today = moment.date()
-    _persist_shock_alert(
-        repository,
-        PORTFOLIO_ALERT_SYMBOL,
-        today,
-        ShockAlert(symbol=PORTFOLIO_ALERT_SYMBOL, delta=shock.delta, direction=shock.direction),
-    )
+    alert = ShockAlert(PORTFOLIO_ALERT_SYMBOL, delta=shock.delta, direction=shock.direction)
+    push_shock_alert(push_notifier, repository, message, silent, today, alert)
     already_sent.add((PORTFOLIO_ALERT_SYMBOL, today))
     return 1
 
@@ -668,7 +655,7 @@ def scan_watch(
                 logger.error("Shock watch: szok %s wykryty, ale brak kanału push", symbol)
                 continue
 
-            subject, body = _render_alert(
+            message = _render_alert(
                 alert,
                 basis=basis,
                 detected_at=moment,
@@ -680,10 +667,7 @@ def scan_watch(
                 ),
                 level=level,
             )
-            push_notifier.send_report(
-                subject=subject, html_body=body, plain_text=body, silent=silent
-            )
-            _persist_shock_alert(repository, symbol, today, alert, level)
+            push_shock_alert(push_notifier, repository, message, silent, today, alert, level)
             already_sent.add((symbol, today))
             sent += 1
         except Exception:
@@ -792,13 +776,12 @@ def scan_price_levels(
                     "Price level %s %s hit, but no push channel", alert.level.symbol, alert.id
                 )
                 continue
-            subject, body = _render_level_alert(
+            message = _render_level_alert(
                 alert, price, detected_at=moment, display_timezone=settings.display_timezone
             )
-            push_notifier.send_report(
-                subject=subject, html_body=body, plain_text=body, silent=silent
+            push_price_level_alert(
+                push_notifier, repository, message, silent, alert.id, price, moment
             )
-            repository.mark_price_level_triggered(alert.id, price, moment)
             sent += 1
         except Exception:
             logger.exception("Price level alert %s failed", alert.id)
@@ -868,14 +851,13 @@ def scan_invalidations(
         if push_notifier is None:
             logger.error("Thesis %s invalidated, but no push channel", thesis.prediction_id)
             continue
-        subject, body = _render_invalidation_alert(
+        message = _render_invalidation_alert(
             thesis, price, detected_at=moment, display_timezone=settings.display_timezone
         )
         try:
-            push_notifier.send_report(
-                subject=subject, html_body=body, plain_text=body, silent=silent
+            push_invalidation_alert(
+                push_notifier, repository, message, silent, thesis.prediction_id, moment
             )
-            repository.mark_invalidation_alerted(thesis.prediction_id, moment)
         except PortError:
             logger.exception("Thesis invalidation alert %s failed", thesis.prediction_id)
             continue
@@ -917,8 +899,8 @@ def main(settings: Settings | None = None) -> int:
     # Import lokalny — reguła pingu żyje w DI Containerze Fast Loopa.
     from main_agent import run_with_heartbeat
 
-    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0; watch nie ma raportu).
-    return run_with_heartbeat(resolved, lambda: LoopOutcome(_run_watch(resolved)))
+    # NIEZ-13: ping własnego heartbeatu watcha na koniec (ok = exit 0; watch nie ma raportu).
+    return run_with_heartbeat(resolved, lambda: LoopOutcome(_run_watch(resolved)), loop="watch")
 
 
 def _run_watch(settings: Settings) -> int:
@@ -932,9 +914,12 @@ def _run_watch(settings: Settings) -> int:
         build_push_notifier,
         build_repository,
         gate_flags_by_schema,
+        persist_cycle_run,
+        run_attempt_from_environ,
         write_step_summary,
     )
 
+    started_at, started_perf = datetime.now(UTC), time.perf_counter()
     repository = build_repository(settings)
     # NIEZ-30 (W5): watch zapisuje szoki (`shock_alerts`, migracja 021) — flaga
     # włączona przed migracją wyłącza się na ten przebieg, jak w Fast i Slow Loopie.
@@ -974,6 +959,17 @@ def _run_watch(settings: Settings) -> int:
             total=outcome.total,
         )
     )
+    # NIEZ-29 (D-19): ślad życia watcha dla deadmana i strony statusu, za `cycle_runs_enabled`.
+    run = watch_cycle_run(
+        run_id=RunContext.from_environ(os.environ).run_id,
+        run_attempt=run_attempt_from_environ(os.environ),
+        started_at=started_at,
+        duration_s=time.perf_counter() - started_perf,
+        total=outcome.total,
+        sent=outcome.sent,
+        failures=outcome.failures,
+    )
+    persist_cycle_run(settings=settings, repository=repository, run=run)
     # Brak alertów to normalny, zdrowy przebieg; padnięte WSZYSTKIE symbole (np. baza
     # nie odpowiada) już nie — jak w Fast Loopie, exit 1 (NIEZ-05).
     if outcome.all_failed:

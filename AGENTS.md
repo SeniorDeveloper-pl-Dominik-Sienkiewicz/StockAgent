@@ -57,7 +57,10 @@ domain  ←  application  ←  infrastructure
   Jedyne miejsce, gdzie konkretne adaptery są łączone z use case'ami. `main_watch.py` (R-11)
   i `main_deadman.py` (NIEZ-11) reużywają fabryk z `main_agent` i NIE WOŁAJĄ żadnego
   płatnego portu ani `save_price_snapshot`; watch zapisuje do bazy wyłącznie stemple swoich
-  alarmów (`shock_alerts`, `price_level_alerts`, `prediction_logs.invalidation_alerted_at`).
+  alarmów (`shock_alerts`, `price_level_alerts`, `prediction_logs.invalidation_alerted_at`),
+  stawiane dopiero po pushu, który zwrócił `SENT` (`application/watch_delivery.py`), i jeden
+  wiersz `cycle_runs` z `loop='watch'` na przebieg za `cycle_runs_enabled` (ślad dla deadmana,
+  D-19). Każda pętla pinguje własny heartbeat (`HEARTBEAT_URL_FAST` / `_SLOW` / `_WATCH`).
   `main_scorecard.py` (WIA-52) tylko czyta bazę i zapisuje pliki strony (scorecard,
   `scorecard.json`, strona statusu NIEZ-33) — bez płatnych portów i bez zapisu do bazy.
   `main_bot.py` (MAIL-48) reużywa fabryk z `main_agent`, nie woła żadnego płatnego portu ani
@@ -226,7 +229,7 @@ są zwolnione.
   (`main_agent`, `main_trainer`, `main_watch`, `main_backtest`) zwracają exit 1 tylko gdy
   **wszystkie** symbole padły (`src/domain/exit_policy.run_exit_code`, NIEZ-38); częściowa
   porażka to exit 0 i WARNING `PARTIAL_FAILURE_LOG`, w Slow Loopie także sam padnięty
-  model wspólny. Niedostarczenie raportu (mail
+  model wspólny (z alertem CRITICAL `source` „Model” w `quota_alerts` i pushem, D-19). Niedostarczenie raportu (mail
   Fast Loopa albo recap Slow Loopa, który padł, albo `NullNotifier` przy
   `notifications_enabled = true`) też zostawia exit 0,
   ale nie jest ciche: `flag_undelivered_report` (`main_agent.py`) drukuje adnotację

@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from src.application.report_council_history import InvestorHistory
+from src.application.report_delivery import DeliveryStatus
 from src.domain.analyst_consensus import AnalystConsensus
 from src.domain.attestation import CommitmentLedger, StoredCommitment
 from src.domain.backtest import WalkForwardFold
@@ -1347,12 +1348,15 @@ class ReportNotifierPort(ABC):
 
     `silent` (ALR-09): wiadomość ma dotrzeć bez dźwięku — cisza nocna pushy watcha.
     Kanał bez takiej opcji (mail) wysyła to samo co zwykle. Alerty CRITICAL
-    operacyjne wołają bez `silent`, więc cisza ich nie dotyczy."""
+    operacyjne wołają bez `silent`, więc cisza ich nie dotyczy.
+
+    Wynik (D-19): `SENT` — kanał przyjął wiadomość, `FAILED` — nie przyjął (kanał push
+    nie rzuca, tylko to mówi), `SKIPPED` — kanał wyłączony (atrapa)."""
 
     @abstractmethod
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None: ...
+    ) -> DeliveryStatus: ...
 
 
 class HeartbeatPort(ABC):

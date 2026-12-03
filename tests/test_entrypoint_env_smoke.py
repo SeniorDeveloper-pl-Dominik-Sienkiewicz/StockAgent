@@ -107,7 +107,7 @@ def _build_fast_loop(settings: Settings) -> None:
     main_agent.build_macro_rates_port(settings)
     main_agent.build_macro_series_port(settings)
     main_agent.build_digest_archive(settings)
-    main_agent.build_heartbeat(settings)
+    main_agent.build_heartbeat(settings, "fast")
 
 
 def _build_slow_loop(settings: Settings) -> None:
@@ -130,7 +130,7 @@ def _build_slow_loop(settings: Settings) -> None:
     )
     main_agent.build_notifier(settings, quota_monitor=quota_monitor)
     main_agent.build_push_channels(settings, quota_monitor=None)
-    main_agent.build_heartbeat(settings)
+    main_agent.build_heartbeat(settings, "slow")
 
 
 def _build_watch(settings: Settings) -> None:
@@ -142,7 +142,7 @@ def _build_watch(settings: Settings) -> None:
     main_agent.build_market_port(settings, rate_limiter=main_agent.WATCH_FINNHUB_RATE_LIMITER)
     if settings.nbp_enabled:
         main_agent.build_fx_port(settings)
-    main_agent.build_heartbeat(settings)
+    main_agent.build_heartbeat(settings, "watch")
 
 
 def _build_deadman(settings: Settings) -> None:

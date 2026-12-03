@@ -230,7 +230,7 @@ def test_overdue_job_with_notifications_off_and_no_channel_exits_zero(
     assert "wysłano alert" not in caplog.text
 
 
-# R9.4: Shock Watch zostawia wiersz `cycle_runs` z `loop='watch'` co godzinę; deadman
+# NIEZ-11 (D-19): Shock Watch zostawia wiersz `cycle_runs` z `loop='watch'` co godzinę; deadman
 # oczekuje go tylko, gdy watch ten wiersz pisze (`cycle_runs_enabled` po bramce schematu)
 # i przerwa `liveness_watch_max_gap_h` jest dodatnia.
 WATCH_DEADMAN = datetime(2026, 10, 22, 9, 17, tzinfo=UTC)

@@ -297,6 +297,9 @@ price_alerts = []
 # 26 = alarm po dwóch dniach handlowych bez cyklu (cron wznowiony 2026-10-23).
 liveness_fast_loop_max_gap_h = 26
 liveness_slow_loop_max_gap_h = 192
+# Shock Watch chodzi co godzinę i zapisuje wiersz `cycle_runs` (loop = 'watch') za
+# `cycle_runs_enabled` — 3 = alarm po trzech godzinach bez przebiegu.
+liveness_watch_max_gap_h = 3
 # R-14: Alpha Fusion Score (migracja 022) — ważona fuzja insider/opcje/analitycy/
 # social/earnings. Trafia do promptu LLM i do ml_feature_store jako KANDYDAT na cechę ML —
 # model go nie używa (nie ma go w ML_FEATURE_COLUMNS); promocja po porównaniu A/B (EXP-19). Włączone.

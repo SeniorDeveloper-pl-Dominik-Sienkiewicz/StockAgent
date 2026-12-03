@@ -1087,7 +1087,9 @@ class TestSecretValues:
         "telegram_chat_id": "chat-0013",
         "slack_webhook_url": "https://hooks.slack.com/services/0014",
         "edgar_user_agent": "StockAgent/1.0 (contact-0015@example.com)",
-        "heartbeat_url": "https://hc-ping.com/check-0016",
+        "heartbeat_url_fast": "https://hc-ping.com/check-0016",
+        "heartbeat_url_slow": "https://hc-ping.com/check-0018",
+        "heartbeat_url_watch": "https://hc-ping.com/check-0019",
         "backup_age_recipient": "age1recipient-0017",
     }
 
@@ -1634,33 +1636,41 @@ class TestCycleRunsFlag:
         assert "cycle_runs_enabled" in NON_RECIPE_SETTINGS_FIELDS
 
 
+HEARTBEAT_URL_FIELDS = ("heartbeat_url_fast", "heartbeat_url_slow", "heartbeat_url_watch")
+
+
 class TestHeartbeatUrl:
-    """NIEZ-13: `HEARTBEAT_URL` to sekret (UUID checku w ścieżce) — poza hashem
-    przepisu i redagowany w logach jak każdy klucz."""
+    """NIEZ-13: `HEARTBEAT_URL_<LOOP>` to sekrety (UUID checku w ścieżce), po jednym na
+    pętlę (D-19) — poza hashem przepisu i redagowane w logach jak każdy klucz."""
 
-    def test_defaults_to_none(self, env: pytest.MonkeyPatch) -> None:
-        env.delenv("HEARTBEAT_URL", raising=False)
+    @pytest.mark.parametrize("field", HEARTBEAT_URL_FIELDS)
+    def test_defaults_to_none(self, env: pytest.MonkeyPatch, field: str) -> None:
+        env.delenv(field.upper(), raising=False)
 
-        assert make_settings(**REQUIRED_ENV_KWARGS).heartbeat_url is None
+        assert getattr(make_settings(**REQUIRED_ENV_KWARGS), field) is None
 
-    def test_is_a_secret_outside_the_hash_and_redacted(self, env: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("field", HEARTBEAT_URL_FIELDS)
+    def test_is_a_secret_outside_the_hash_and_redacted(
+        self, env: pytest.MonkeyPatch, field: str
+    ) -> None:
         from src.config import SECRET_SETTINGS_FIELDS
 
         url = "https://hc-ping.com/5f3c0b9e-7a1d-4c2e-9b8f-0d6a2e4c1b7f"
         baseline = make_settings(**REQUIRED_ENV_KWARGS)
-        with_url = make_settings(**REQUIRED_ENV_KWARGS, heartbeat_url=url)
+        with_url = make_settings(**REQUIRED_ENV_KWARGS, **{field: url})
 
-        assert "heartbeat_url" in SECRET_SETTINGS_FIELDS
+        assert field in SECRET_SETTINGS_FIELDS
         assert with_url.config_hash() == baseline.config_hash()
         assert url in with_url.secret_values()
 
+    @pytest.mark.parametrize("field", HEARTBEAT_URL_FIELDS)
     def test_is_read_from_the_environment(
-        self, env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+        self, env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch, field: str
     ) -> None:
-        monkeypatch.setenv("HEARTBEAT_URL", "https://hc-ping.com/abc-from-env")
+        monkeypatch.setenv(field.upper(), "https://hc-ping.com/abc-from-env")
 
-        assert (
-            make_settings(**REQUIRED_ENV_KWARGS).heartbeat_url == "https://hc-ping.com/abc-from-env"
+        assert getattr(make_settings(**REQUIRED_ENV_KWARGS), field) == (
+            "https://hc-ping.com/abc-from-env"
         )
 
 

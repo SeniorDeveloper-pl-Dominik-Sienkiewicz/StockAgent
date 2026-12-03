@@ -60,7 +60,7 @@ def _child(status: DeliveryStatus) -> Mock:
 
 
 def test_http_error_returns_failed_delivery() -> None:
-    # R9.1: kompozyt jest FAILED, gdy padło którekolwiek dziecko (zwrot albo wyjątek).
+    # D-19: kompozyt jest FAILED, gdy padło którekolwiek dziecko (zwrot albo wyjątek).
     raising = Mock(spec=ReportNotifierPort)
     raising.send_report.side_effect = RuntimeError("channel down")
     sent, failed = _child(DeliveryStatus.SENT), _child(DeliveryStatus.FAILED)

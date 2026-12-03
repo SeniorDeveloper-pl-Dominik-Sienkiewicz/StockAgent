@@ -7698,7 +7698,9 @@ def test_deliver_report_returns_outcome_per_channel(settings: Settings, mocker: 
     settings.attestation_enabled = False
     settings.public_scorecard_enabled = False
     mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
-    mocker.patch("main_agent.build_push_notifier", return_value=MagicMock())
+    push = MagicMock()
+    push.send_report.return_value = DeliveryStatus.SENT
+    mocker.patch("main_agent.build_push_notifier", return_value=push)
     notifier = MagicMock()
     notifier.send_report.side_effect = RuntimeError("Resend 503")
 
@@ -7741,6 +7743,7 @@ def test_deliver_report_lists_each_subscriber_under_a_masked_address(
 
     def resend(*, recipient: str, **_: object) -> MagicMock:
         channel = MagicMock()
+        channel.send_report.return_value = DeliveryStatus.SENT
         if recipient == "late@example.com":
             channel.send_report.side_effect = RuntimeError("Resend 503")
         return channel

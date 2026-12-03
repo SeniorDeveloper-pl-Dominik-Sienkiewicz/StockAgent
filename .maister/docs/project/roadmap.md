@@ -10,7 +10,7 @@ The numbered roadmap of shipped items (`R-N`) and the decisions behind them (`D-
 ## Planned Enhancements (Next 3-6 Months)
 
 ### High Priority
-- [ ] **Close the open resume steps** — the `HEARTBEAT_URL` secret, the check of the number of Alpha Vantage keys, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing.
+- [ ] **Close the open resume steps** — the three per-loop `HEARTBEAT_URL_*` secrets, the check of the number of Alpha Vantage keys, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing.
 - [ ] **Run EXP-02 and EXP-03 to their end (2027-01-29)** — recipe changes wait behind flags while they run ([D-9](../../../docs/decisions.md)).
 
 ### Medium Priority

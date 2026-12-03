@@ -13,6 +13,7 @@ import requests
 
 from src.application.ports import ReportNotifierPort
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus
 from src.domain.quota import QuotaAlert, QuotaSeverity
 from src.domain.subscriber import masked_email
 from src.infrastructure.adapters._http import build_session, raise_for_status_redacted
@@ -50,7 +51,7 @@ class ResendNotifier(ReportNotifierPort):
 
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None:
+    ) -> DeliveryStatus:
         # ALR-09: mail nie ma dźwięku do wyciszenia — `silent` jest ignorowane.
         # Każdy niedostarczony mail kończy się alertem CRITICAL: trafi do bazy i
         # pojawi się w NASTĘPNYM mailu (ten paradoksalnie nie poszedł).
@@ -132,6 +133,7 @@ class ResendNotifier(ReportNotifierPort):
         message_id = response.json().get("id", "<no-id>")
         # BEZ-11: repo i logi GHA są publiczne — adres odbiorcy tylko zamaskowany.
         logger.info("Resend: sent report to %s (id=%s)", masked_email(self._recipient), message_id)
+        return DeliveryStatus.SENT
 
     def _emit_quota_alert(
         self, severity: QuotaSeverity, message: str, action: str, log_message: str
@@ -162,6 +164,7 @@ class NullNotifier(ReportNotifierPort):
 
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None:
+    ) -> DeliveryStatus:
         logger.info("Notifications disabled — skipping email. Subject: %s", subject)
         logger.debug("Report (plain text):\n%s", plain_text)
+        return DeliveryStatus.SKIPPED

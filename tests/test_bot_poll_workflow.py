@@ -65,7 +65,7 @@ def test_bot_maps_no_paid_secret_but_builds_settings_with_placeholders() -> None
 
 
 def test_bot_does_not_ping_the_loop_heartbeat() -> None:
-    assert "HEARTBEAT_URL" not in _bot_env()
+    assert not [key for key in _bot_env() if key.startswith("HEARTBEAT_URL")]
 
 
 def test_without_secrets_every_later_step_is_skipped() -> None:

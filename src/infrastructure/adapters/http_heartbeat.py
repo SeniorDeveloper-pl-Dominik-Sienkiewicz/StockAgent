@@ -37,7 +37,7 @@ class HttpHeartbeat(HeartbeatPort):
 
 
 class NullHeartbeat(HeartbeatPort):
-    """Brak `HEARTBEAT_URL` — przebieg nie pinguje nikogo."""
+    """Brak `HEARTBEAT_URL_<LOOP>` pętli — przebieg nie pinguje nikogo."""
 
     def ping(self, ok: bool) -> None:
         return None

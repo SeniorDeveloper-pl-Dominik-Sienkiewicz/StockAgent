@@ -3,7 +3,7 @@
 Webhook URL jest wstrzykiwany (DI w orkiestratorze z sekretu). Kanał nie renderuje
 HTML maila, więc konsumujemy `plain_text` (subject + treść). Adapter NIE rzuca
 z `send_report` — złamany kanał push nie może zabić cyklu. Błąd 4xx/5xx/sieci →
-CRITICAL `QuotaAlert`.
+CRITICAL `QuotaAlert` i wynik `FAILED` (D-19), więc wołający wie, że push nie wyszedł.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import requests
 
 from src.application.ports import ReportNotifierPort
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus
 from src.domain.quota import QuotaAlert, QuotaSeverity
 from src.infrastructure.adapters._http import build_session
 
@@ -43,7 +44,7 @@ class SlackNotifier(ReportNotifierPort):
 
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None:
+    ) -> DeliveryStatus:
         # ALR-09: incoming webhook nie ma flagi cichej wiadomości; cisza to brak
         # @-wzmianki, a adapter żadnej nie dokleja — `silent` niczego tu nie zmienia.
         # Kanał push konsumuje plain_text — HTML maila jest tu nieprzydatny.
@@ -63,7 +64,7 @@ class SlackNotifier(ReportNotifierPort):
                 # (token / webhook), a logi repo są publiczne.
                 log_message=f"Slack push failed (network): {type(exc).__name__}.",
             )
-            return
+            return DeliveryStatus.FAILED
 
         if response.status_code >= 400:
             self._emit_quota_alert(
@@ -77,9 +78,10 @@ class SlackNotifier(ReportNotifierPort):
                     "delivered (revoked / malformed webhook)."
                 ),
             )
-            return
+            return DeliveryStatus.FAILED
 
         logger.info("Slack: sent report via incoming webhook")
+        return DeliveryStatus.SENT
 
     def _emit_quota_alert(self, message: str, action: str, log_message: str) -> None:
         # MAIL-15: `message`/`action` idą do maila (po polsku), `log_message`

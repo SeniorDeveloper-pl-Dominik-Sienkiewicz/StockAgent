@@ -914,7 +914,7 @@ def test_every_checkout_declares_persist_credentials(workflow: str, name: str) -
         )
 
 
-# R9.5: każda pętla pinguje własny check heartbeatu — jeden wspólny URL musiał mieć okres
+# NIEZ-13 (D-19): każda pętla pinguje własny check heartbeatu — jeden wspólny URL musiał mieć okres
 # najdłuższej pętli (tydzień), więc godzinowy watch mógł milczeć dni bez alarmu.
 LOOP_HEARTBEAT_SECRETS = {
     "main_agent.py": "HEARTBEAT_URL_FAST",

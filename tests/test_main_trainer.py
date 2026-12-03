@@ -726,7 +726,7 @@ class TestPooledTrainingLoop:
     def test_failed_shared_model_raises_a_critical_model_alert(
         self, settings: Settings, mock_external_clients: None, mocker: Any
     ) -> None:
-        # R9.6: padnięty model wspólny to CRITICAL w `quota_alerts` i push od razu —
+        # D-19: padnięty model wspólny to CRITICAL w `quota_alerts` i push od razu —
         # wagi zostają z poprzedniego tygodnia, a exit dalej 0 (NIEZ-38).
         fake_uc = self._trainer(settings, mocker)
         fake_uc.run_pooled.side_effect = RuntimeError("XGBoost boom")
@@ -742,7 +742,7 @@ class TestPooledTrainingLoop:
         assert len(model_alerts) == 1
         assert model_alerts[0].severity is QuotaSeverity.CRITICAL
         channel.send_report.assert_called_once()
-        assert "Model" in channel.send_report.call_args.kwargs["plain_text"]
+        assert "Model" in channel.send_report.call_args.args[2]
 
 
 class TestSnapshotModelsLoop:

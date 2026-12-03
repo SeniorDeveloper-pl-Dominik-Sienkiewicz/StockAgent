@@ -2,7 +2,7 @@
 
 `ok` = przebieg zakończony kodem 0. Wyjątek przebiegu pinguje porażkę i leci
 dalej (job w Actions i tak pada), a błąd samego pingu tylko loguje. Brak
-`HEARTBEAT_URL` = `NullHeartbeat`, czyli zero requestów.
+`HEARTBEAT_URL_<LOOP>` danej pętli = `NullHeartbeat`, czyli zero requestów (D-19).
 """
 
 from __future__ import annotations
@@ -58,17 +58,17 @@ def heartbeat(mocker: Any) -> MagicMock:
 
 class TestBuildHeartbeat:
     def test_without_a_url_the_heartbeat_is_null(self, settings: Settings) -> None:
-        assert isinstance(main_agent.build_heartbeat(settings), NullHeartbeat)
+        assert isinstance(main_agent.build_heartbeat(settings, "fast"), NullHeartbeat)
 
     def test_blank_url_is_treated_as_missing(self, settings: Settings) -> None:
-        settings.heartbeat_url = "  "
+        settings.heartbeat_url_slow = "  "
 
-        assert isinstance(main_agent.build_heartbeat(settings), NullHeartbeat)
+        assert isinstance(main_agent.build_heartbeat(settings, "slow"), NullHeartbeat)
 
     def test_url_builds_the_http_heartbeat(self, settings: Settings) -> None:
-        settings.heartbeat_url = "https://hc-ping.com/5f3c0b9e-7a1d-4c2e-9b8f-0d6a2e4c1b7f"
+        settings.heartbeat_url_watch = "https://hc-ping.com/5f3c0b9e-7a1d-4c2e-9b8f-0d6a2e4c1b7f"
 
-        assert isinstance(main_agent.build_heartbeat(settings), HttpHeartbeat)
+        assert isinstance(main_agent.build_heartbeat(settings, "watch"), HttpHeartbeat)
 
 
 class TestFastLoopHeartbeat:
@@ -202,7 +202,7 @@ class TestSlowLoopHeartbeat:
 
 
 def test_each_loop_pings_its_own_url(settings: Settings, mocker: Any) -> None:
-    # R9.5: Fast Loop, Slow Loop i watch pingują każdy swój check — godzinowy watch nie
+    # NIEZ-13 (D-19): Fast Loop, Slow Loop i watch pingują każdy swój check — godzinowy watch nie
     # chowa się już za tygodniowym okresem wspólnego URL-a.
     import main_watch
 

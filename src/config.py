@@ -76,7 +76,10 @@ SECRET_SETTINGS_FIELDS: frozenset[str] = frozenset(
         # Nagłówek SEC niesie adres kontaktowy.
         "edgar_user_agent",
         # NIEZ-13: URL pingu heartbeatu niesie UUID checku — kto go zna, ten pinguje.
-        "heartbeat_url",
+        # D-19: osobny check na pętlę.
+        "heartbeat_url_fast",
+        "heartbeat_url_slow",
+        "heartbeat_url_watch",
         # NIEZ-32: klucz odbiorcy kopii — wartość per deployment, jak sekret (placeholder
         # w `.env.example`); w logach redagowany.
         "backup_age_recipient",
@@ -216,6 +219,7 @@ NON_RECIPE_SETTINGS_FIELDS: frozenset[str] = frozenset(
         "shock_alerts_enabled",
         "liveness_fast_loop_max_gap_h",
         "liveness_slow_loop_max_gap_h",
+        "liveness_watch_max_gap_h",
         "calibration_judge_enabled",
         # WIA-37: wersja reguły oceny kalibracji (Slow Loop) — prognoza ta sama.
         "calibration_score_version_enabled",
@@ -896,6 +900,9 @@ class Settings(BaseSettings):
     # nie alarmują).
     liveness_fast_loop_max_gap_h: float = 0.0
     liveness_slow_loop_max_gap_h: float = 0.0
+    # NIEZ-11 (D-19): Shock Watch — przerwa od ostatniego wiersza `cycle_runs` z `loop='watch'`;
+    # deadman sprawdza ją tylko za `cycle_runs_enabled` (watch pisze wiersz za tą flagą).
+    liveness_watch_max_gap_h: float = 0.0
     # R-14: Alpha Fusion Score — ważona fuzja 5 źródeł alfa (migracja 022).
     # Wchodzi do promptu LLM i do ml_feature_store jako KANDYDAT na cechę —
     # XGBoost go nie używa (poza `ML_FEATURE_COLUMNS`). Promocję do cech modelu
@@ -1245,10 +1252,12 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     slack_webhook_url: str | None = None
-    # NIEZ-13: SEKRET — URL pingu zewnętrznego heartbeatu (np. healthchecks.io).
-    # Fast Loop, Slow Loop i shock watch pingują go na koniec przebiegu (porażka →
-    # `<URL>/fail`). Brak / pusty = NullHeartbeat, zero requestów.
-    heartbeat_url: str | None = None
+    # NIEZ-13: SEKRETY — URL-e pingu zewnętrznego heartbeatu (np. healthchecks.io),
+    # po jednym na pętlę (D-19): okres checku pasuje do jej crona. Pętla pinguje swój
+    # na koniec przebiegu (porażka → `<URL>/fail`). Brak / pusty = NullHeartbeat.
+    heartbeat_url_fast: str | None = None
+    heartbeat_url_slow: str | None = None
+    heartbeat_url_watch: str | None = None
     # NIEZ-32: klucz publiczny age odbiorcy tygodniowej kopii tabel dowodowych (Slow
     # Loop), z sekretu repo / `.env`. Brak / pusty = kopia pominięta z WARNING-iem,
     # nigdy bez szyfrowania.

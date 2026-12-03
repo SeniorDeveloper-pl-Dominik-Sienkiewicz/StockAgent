@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from src.application.agent_graph import (
@@ -671,7 +671,7 @@ def _dispatch_push_digest(
     lead_items: Sequence[LeadItem] = (),
     ranked_signals: Sequence[TradeSignal] = (),
     archive_url: str | None = None,
-) -> bool:
+) -> DeliveryStatus:
     """R-5 — wysyła skrót push RAZ, niezależnie od fan-outu per subskrybent.
 
     MAIL-20: `lead_items` i `ranked_signals` to lead i ranking sygnałów maila
@@ -680,7 +680,7 @@ def _dispatch_push_digest(
     Gałąź U2 (subskrybenci) w ogóle pomijała `notifier.send_report`, więc push
     nie szedł, gdy ktokolwiek był zapisany. Skrót liczymy nad PEŁNYMI wynikami
     cyklu — push to jeden kanał, nie personalizowana watchlista.
-    Best-effort: błąd kanału nie może wywalić cyklu. Zwraca, czy skrót wyszedł
+    Best-effort: błąd kanału nie może wywalić cyklu. Zwraca wynik kanału
     (ARCH-08: status kanału w `DeliveryOutcome`).
     """
     try:
@@ -695,11 +695,10 @@ def _dispatch_push_digest(
             ranked_signals=ranked_signals,
             archive_url=archive_url,
         )
-        push_notifier.send_report(subject=subject, html_body=digest, plain_text=digest)
+        return push_notifier.send_report(subject=subject, html_body=digest, plain_text=digest)
     except Exception:
         logger.exception("Failed to send messenger digest")
-        return False
-    return True
+        return DeliveryStatus.FAILED
 
 
 def build_positions_port(settings: Settings) -> PortfolioPositionsPort:
@@ -2915,9 +2914,7 @@ def deliver_report(
                 ranked_signals=build_cycle_signals(results, context),
                 archive_url=context.archive_url,
             )
-            channels.append(
-                ChannelDelivery(ReportChannel.PUSH_DIGEST, _channel_status(push_notifier, pushed))
-            )
+            channels.append(ChannelDelivery(ReportChannel.PUSH_DIGEST, pushed))
     except Exception:
         logger.exception("Failed to send report")
     finally:
@@ -2976,24 +2973,17 @@ def _digest_form(
     )
 
 
-def _channel_status(channel: ReportNotifierPort, sent: bool) -> DeliveryStatus:
-    """Wysłane przez `NullNotifier` (kanał wyłączony / bez sekretów) to SKIPPED."""
-    if not sent:
-        return DeliveryStatus.FAILED
-    return DeliveryStatus.SKIPPED if isinstance(channel, NullNotifier) else DeliveryStatus.SENT
-
-
 def _send_email_digest(
     notifier: ReportNotifierPort, subject: str, report: tuple[str, str]
 ) -> ChannelDelivery:
     """Pojedynczy mail właściciela (bez fan-outu)."""
     html, text = report
     try:
-        notifier.send_report(subject=subject, html_body=html, plain_text=text)
+        status = notifier.send_report(subject=subject, html_body=html, plain_text=text)
     except Exception:
         logger.exception("Failed to send the email digest — dalsze kroki idą")
         return ChannelDelivery(ReportChannel.EMAIL, DeliveryStatus.FAILED)
-    return ChannelDelivery(ReportChannel.EMAIL, _channel_status(notifier, sent=True))
+    return ChannelDelivery(ReportChannel.EMAIL, status)
 
 
 def _send_subscriber_digest(
@@ -3009,11 +2999,11 @@ def _send_subscriber_digest(
     recipient = masked_email(subscriber.email)
     try:
         channel = build_subscriber_notifier(settings, subscriber.email, quota_monitor)
-        channel.send_report(subject=subject, html_body=html, plain_text=text)
+        status = channel.send_report(subject=subject, html_body=html, plain_text=text)
     except Exception:
         logger.exception("Failed to send digest to %s", recipient)
         return ChannelDelivery(ReportChannel.EMAIL, DeliveryStatus.FAILED, recipient)
-    return ChannelDelivery(ReportChannel.EMAIL, _channel_status(channel, sent=True), recipient)
+    return ChannelDelivery(ReportChannel.EMAIL, status, recipient)
 
 
 def _send_legacy_push(
@@ -3023,11 +3013,11 @@ def _send_legacy_push(
     nie może zatrzymać scorecardu, sweepu ani zapisu alertów."""
     html, text = report
     try:
-        push.send_report(subject=subject, html_body=html, plain_text=text)
+        status = push.send_report(subject=subject, html_body=html, plain_text=text)
     except Exception:
         logger.exception("Failed to send the legacy push report")
         return ChannelDelivery(ReportChannel.LEGACY_PUSH, DeliveryStatus.FAILED)
-    return ChannelDelivery(ReportChannel.LEGACY_PUSH, _channel_status(push, sent=True))
+    return ChannelDelivery(ReportChannel.LEGACY_PUSH, status)
 
 
 def _record_av_budget_alert(settings: Settings, quota_monitor: QuotaMonitor) -> None:
@@ -3229,27 +3219,38 @@ def nyse_closure_label(settings: Settings, now: datetime) -> str | None:
     return "NYSE zamknięta (weekend)" if reason == "weekend" else f"święto NYSE ({reason})"
 
 
-def build_heartbeat(settings: Settings) -> HeartbeatPort:
-    """NIEZ-13: ping zewnętrznego watchdoga; brak / pusty `HEARTBEAT_URL` = Null."""
-    url = (settings.heartbeat_url or "").strip()
-    if not url:
-        return NullHeartbeat()
-    return HttpHeartbeat(url)
+HeartbeatLoop = Literal["fast", "slow", "watch"]
 
 
-def ping_heartbeat(settings: Settings, *, ok: bool) -> None:
+def build_heartbeat(settings: Settings, loop: HeartbeatLoop) -> HeartbeatPort:
+    """NIEZ-13: ping zewnętrznego watchdoga pętli `loop` — każda ma własny check
+    (`HEARTBEAT_URL_<LOOP>`, D-19); brak / pusty URL = Null."""
+    # Czyta wyłącznie sekret swojej pętli — strażnik env kroku (D-19) widzi każdy odczyt.
+    if loop == "fast":
+        url = settings.heartbeat_url_fast
+    elif loop == "slow":
+        url = settings.heartbeat_url_slow
+    else:
+        url = settings.heartbeat_url_watch
+    url = (url or "").strip()
+    return HttpHeartbeat(url) if url else NullHeartbeat()
+
+
+def ping_heartbeat(settings: Settings, loop: HeartbeatLoop, *, ok: bool) -> None:
     """NIEZ-13: jeden ping na koniec przebiegu. Błąd pingu tylko loguje (bez
     tracebacku — komunikat adaptera i tak nie niesie URL-a): watchdog to sygnał
     o przebiegu, nie jego wynik."""
     try:
-        build_heartbeat(settings).ping(ok=ok)
+        build_heartbeat(settings, loop).ping(ok=ok)
     except Exception as exc:
         logger.warning("Heartbeat ping failed — run result unchanged: %s", exc)
 
 
-def run_with_heartbeat(settings: Settings, run: Callable[[], LoopOutcome]) -> int:
-    """NIEZ-13: przebieg entry pointa z pingiem heartbeatu na końcu; ok = exit 0
-    i raport dostarczony (D-19). Zwraca sam kod wyjścia przebiegu.
+def run_with_heartbeat(
+    settings: Settings, run: Callable[[], LoopOutcome], *, loop: HeartbeatLoop
+) -> int:
+    """NIEZ-13: przebieg entry pointa z pingiem heartbeatu pętli `loop` na końcu;
+    ok = exit 0 i raport dostarczony (D-19). Zwraca sam kod wyjścia przebiegu.
 
     Wyjątek przebiegu pinguje porażkę i leci dalej — job w Actions i tak pada,
     a watchdog dowiaduje się od razu, nie po oknie checku. Wspólne dla Fast
@@ -3257,9 +3258,9 @@ def run_with_heartbeat(settings: Settings, run: Callable[[], LoopOutcome]) -> in
     try:
         outcome = run()
     except Exception:
-        ping_heartbeat(settings, ok=False)
+        ping_heartbeat(settings, loop, ok=False)
         raise
-    ping_heartbeat(settings, ok=outcome.exit_code == 0 and outcome.report_delivered)
+    ping_heartbeat(settings, loop, ok=outcome.exit_code == 0 and outcome.report_delivered)
     return outcome.exit_code
 
 
@@ -3267,7 +3268,9 @@ def main(settings: Settings | None = None, *, clock: Callable[[], datetime] = _u
     """`clock` to zegar cyklu: dzień NYSE (FIN-34) i `started_at` raportu."""
     resolved = settings or Settings.from_env()
     configure_logging("main_agent", resolved.secret_values())
-    return run_with_heartbeat(resolved, lambda: _run_fast_loop_metered(resolved, clock))
+    return run_with_heartbeat(
+        resolved, lambda: _run_fast_loop_metered(resolved, clock), loop="fast"
+    )
 
 
 def prediction_columns_missing(repository: RepositoryPort, use_case: AnalyzeMarketUseCase) -> bool:

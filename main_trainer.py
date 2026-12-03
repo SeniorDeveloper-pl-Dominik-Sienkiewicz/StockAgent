@@ -42,7 +42,7 @@ from src.application.metering import BudgetedLLMPort, MeteredLLMPort, PaidCallAl
 from src.application.ml_features import feature_set_version
 from src.application.ports import LLMPort, ModelCatalogPort, RepositoryPort, UsageSink
 from src.application.quota_monitor import QuotaMonitor
-from src.application.report_delivery import LoopOutcome
+from src.application.report_delivery import DeliveryStatus, LoopOutcome
 from src.application.report_ops import (
     render_challenger_verdicts_markdown,
     render_direction_variant_markdown,
@@ -421,6 +421,28 @@ def _train_pooled_model(
     if tally is not None and isinstance(result, Mapping):
         tally.pooled = result
     return 0
+
+
+SHARED_MODEL_ALERT_SOURCE = "Model"
+
+
+def _alert_failed_shared_model(
+    settings: Settings, quota_monitor: QuotaMonitor, now: datetime
+) -> None:
+    """D-19: padnięty model wspólny to CRITICAL w `quota_alerts` (banner maila) i push od
+    razu — wagi zostają z poprzedniego tygodnia, a exit code dalej 0 (NIEZ-38)."""
+    alert = QuotaAlert(
+        source=SHARED_MODEL_ALERT_SOURCE,
+        severity=QuotaSeverity.CRITICAL,
+        message=(
+            f"Trening modelu wspólnego ({POOLED_MODEL_SYMBOL}) padł — Fast Loop prognozuje "
+            "na wagach z poprzedniego tygodnia."
+        ),
+        action="Sprawdź log kroku „Train XGBoost” w GitHub Actions i ponów Slow Loop.",
+        occurred_at=now,
+    )
+    quota_monitor.record(alert)
+    _push_critical_alerts(settings, [alert])
 
 
 def _evaluate_snapshot_models(
@@ -1031,20 +1053,27 @@ def _send_weekly_recap(
                 logger.error("Weekly recap: mail włączony, ale brak kanału — recap nie wyszedł")
                 flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
                 return False
+            status = DeliveryStatus.SKIPPED
             if ready:
                 recap = recap_result["recap"]
                 narrative = recap_result["narrative"]
-                notifier.send_report(
+                status = notifier.send_report(
                     subject="📅 Tydzień StockAgenta",
                     html_body=render_weekly_recap_html(recap, narrative, cost=cost),
                     plain_text=render_weekly_recap_text(recap, narrative, cost=cost),
                 )
             elif cost is not None:
-                notifier.send_report(
+                status = notifier.send_report(
                     subject="💸 Koszt tygodnia StockAgenta",
                     html_body=render_weekly_cost_html(cost),
                     plain_text=render_weekly_cost_text(cost),
                 )
+            # D-19: kanał, który nie przyjął recapu (np. padnięty Resend pod kompozytem),
+            # to niedostarczenie — jak wyjątek wysyłki niżej.
+            if status is DeliveryStatus.FAILED:
+                logger.error("Weekly recap: kanał nie przyjął recapu — recap nie wyszedł")
+                flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+                return False
         logger.info("Weekly recap — %s", recap_result.get("status"))
     except Exception:
         logger.exception("Weekly recap failed — pomijam")
@@ -1058,7 +1087,7 @@ def main(settings: Settings | None = None) -> int:
     resolved = settings or Settings.from_env()
     configure_logging("main_trainer", resolved.secret_values())
     # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0 i recap dostarczony, D-19).
-    return run_with_heartbeat(resolved, lambda: _run_with_summary(resolved))
+    return run_with_heartbeat(resolved, lambda: _run_with_summary(resolved), loop="slow")
 
 
 def _run_with_summary(settings: Settings) -> LoopOutcome:
@@ -1102,6 +1131,8 @@ def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
     trainable = list(dict.fromkeys([*settings.symbols, *settings.crypto_symbols]))
     symbol_failures = _train_symbols(settings, repository, use_case, trainable, tally, run_id)
     failures = symbol_failures + _train_pooled_model(settings, use_case, trainable, tally)
+    if failures > symbol_failures:
+        _alert_failed_shared_model(settings, quota_monitor, datetime.now(UTC))
     _evaluate_snapshot_models(settings, use_case, trainable, tally)
     _evaluate_direction_variant(settings, use_case, trainable, tally)
     _review_challengers(settings, repository, tally)

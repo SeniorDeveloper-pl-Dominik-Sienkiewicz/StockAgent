@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.application.ports import ReportNotifierPort
+from src.application.report_delivery import DeliveryStatus
 
 HTML_NAME = "report-email.html"
 TEXT_NAME = "report-email.txt"
@@ -31,7 +32,8 @@ class FileReportNotifier(ReportNotifierPort):
 
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None:
+    ) -> DeliveryStatus:
         self._out_dir.mkdir(parents=True, exist_ok=True)
         self.html_path.write_text(html_body, encoding="utf-8")
         self.text_path.write_text(f"Temat: {subject}\n\n{plain_text}", encoding="utf-8")
+        return DeliveryStatus.SENT

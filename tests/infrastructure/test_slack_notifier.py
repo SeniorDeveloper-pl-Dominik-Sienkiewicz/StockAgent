@@ -179,7 +179,7 @@ def test_silent_send_posts_the_same_text_without_a_mention(mocker: Any) -> None:
 def test_http_error_returns_failed_delivery(
     notifier: SlackNotifier, mocker: Any, failure: object
 ) -> None:
-    # R9.1: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
+    # D-19: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
     if isinstance(failure, Exception):
         mocker.patch("requests.Session.post", side_effect=failure)
     else:

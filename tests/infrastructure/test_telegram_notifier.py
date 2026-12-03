@@ -200,7 +200,7 @@ def test_sends_html_parse_mode_with_escaped_text(notifier: TelegramNotifier, moc
 def test_http_error_returns_failed_delivery(
     notifier: TelegramNotifier, mocker: Any, failure: object
 ) -> None:
-    # R9.1: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
+    # D-19: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
     if isinstance(failure, Exception):
         mocker.patch("requests.Session.post", side_effect=failure)
     else:

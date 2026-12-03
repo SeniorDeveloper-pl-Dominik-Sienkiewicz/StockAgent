@@ -19,12 +19,20 @@ import requests
 
 import main_watch
 from src.application.ports import OpenInvalidation, PreviousVerdict, RepositoryPort
+from src.application.report_delivery import DeliveryStatus
 from src.config import Settings
 from src.domain.portfolio import Portfolio
 from src.domain.price_levels import PriceLevelAlert
 from src.domain.value_objects import Money
 from src.infrastructure.adapters.telegram_notifier import TelegramNotifier
 from tests.settings_kwargs import NO_ENV_FILE
+
+
+def _sent_push() -> MagicMock:
+    """Kanał push, który przyjął alert (`SENT`) — stempel watcha powstaje dopiero po nim."""
+    push = MagicMock()
+    push.send_report.return_value = DeliveryStatus.SENT
+    return push
 
 
 @pytest.fixture
@@ -67,7 +75,7 @@ def _market(price: str) -> MagicMock:
 class TestWatchCycle:
     def test_big_drop_emits_one_alert(self, settings: Settings) -> None:
         repo = _repo("100", age_hours=1.0)
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings, repository=repo, market=_market("90"), push_notifier=push
@@ -83,14 +91,14 @@ class TestWatchCycle:
         repo = _repo("100", age_hours=1.0)
 
         main_watch.run_watch(
-            settings, repository=repo, market=_market("90"), push_notifier=MagicMock()
+            settings, repository=repo, market=_market("90"), push_notifier=_sent_push()
         )
 
         repo.save_price_snapshot.assert_not_called()
 
     def test_stale_snapshot_suppresses_the_alert(self, settings: Settings) -> None:
         repo = _repo("100", age_hours=48.0)
-        push = MagicMock()
+        push = _sent_push()
 
         assert (
             main_watch.run_watch(
@@ -106,7 +114,7 @@ class TestWatchCycle:
         repo = _repo("100", age_hours=48.0)
         market = _market("90")
 
-        main_watch.run_watch(settings, repository=repo, market=market, push_notifier=MagicMock())
+        main_watch.run_watch(settings, repository=repo, market=market, push_notifier=_sent_push())
 
         market.get_current_price.assert_not_called()
 
@@ -120,7 +128,7 @@ class TestWatchCycle:
 
         with caplog.at_level(logging.WARNING, logger="main_watch"):
             sent = main_watch.run_watch(
-                settings, repository=repo, market=_market("90"), push_notifier=MagicMock()
+                settings, repository=repo, market=_market("90"), push_notifier=_sent_push()
             )
 
         assert sent == 0
@@ -143,7 +151,7 @@ class TestWatchCycle:
                 settings,
                 repository=repo,
                 market=_market("99"),
-                push_notifier=MagicMock(),
+                push_notifier=_sent_push(),
                 now=now,
             )
 
@@ -154,7 +162,7 @@ class TestWatchCycle:
 
         assert (
             main_watch.run_watch(
-                settings, repository=repo, market=_market("97"), push_notifier=MagicMock()
+                settings, repository=repo, market=_market("97"), push_notifier=_sent_push()
             )
             == 0
         )
@@ -171,7 +179,7 @@ class TestWatchCycle:
         moment = datetime(2026, 5, 14, 23, 30, tzinfo=UTC)
         repo = _repo("100", age_hours=1.0, now=moment)
         repo.get_sent_shock_alerts.return_value = {("AAPL", moment.date())}
-        push = MagicMock()
+        push = _sent_push()
 
         assert (
             main_watch.run_watch(
@@ -193,7 +201,7 @@ class TestWatchCycle:
 
         assert (
             main_watch.run_watch(
-                settings, repository=repo, market=market, push_notifier=MagicMock()
+                settings, repository=repo, market=market, push_notifier=_sent_push()
             )
             == 1
         )
@@ -204,7 +212,7 @@ class TestWatchCycle:
 
         assert (
             main_watch.run_watch(
-                settings, repository=repo, market=_market("90"), push_notifier=MagicMock()
+                settings, repository=repo, market=_market("90"), push_notifier=_sent_push()
             )
             == 0
         )
@@ -318,7 +326,7 @@ class TestWatchMain:
         repo.get_last_price_snapshot.side_effect = RuntimeError("Supabase 503")
         mocker.patch("main_agent.build_repository", return_value=repo)
         mocker.patch("main_agent.build_market_port", return_value=_market("90"))
-        mocker.patch("main_agent.build_push_notifier", return_value=MagicMock())
+        mocker.patch("main_agent.build_push_notifier", return_value=_sent_push())
 
         assert main_watch.main(settings) == 1
 
@@ -354,7 +362,7 @@ def test_alert_carries_the_detection_time_in_the_display_timezone(settings: Sett
     moment = datetime(2026, 10, 16, 5, 30, tzinfo=UTC)
     settings.display_timezone = "Europe/Warsaw"
     repo = _repo("100", age_hours=1.0, now=moment)
-    push = MagicMock()
+    push = _sent_push()
 
     main_watch.run_watch(
         settings, repository=repo, market=_market("90"), push_notifier=push, now=moment
@@ -369,7 +377,7 @@ def test_alert_writes_the_move_with_a_polish_decimal_comma(settings: Settings) -
     # MAIL-58 etap 1b: push szoku to temat i treść dla czytelnika — „-5,2%”, nie „-5.2%”.
     moment = datetime(2026, 10, 16, 5, 30, tzinfo=UTC)
     repo = _repo("100", age_hours=1.0, now=moment)
-    push = MagicMock()
+    push = _sent_push()
 
     main_watch.run_watch(
         settings, repository=repo, market=_market("94.8"), push_notifier=push, now=moment
@@ -415,7 +423,7 @@ class TestNyseClosedDayWatch:
                 settings,
                 repository=repo,
                 market=_market("100"),
-                push_notifier=MagicMock(),
+                push_notifier=_sent_push(),
                 now=now,
             )
         return repo, outcome
@@ -538,7 +546,7 @@ class TestDailyChangeWatch:
 
     def test_daily_change_drives_alert_without_snapshot(self, settings: Settings) -> None:
         repo = _no_snapshot_repo()
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings,
@@ -558,7 +566,7 @@ class TestDailyChangeWatch:
         # `dp` w sobotę to piątkowy ruch — bez guardu na `t` dublowałby piątkowy alert.
         saturday = datetime(2026, 10, 17, 9, 7, tzinfo=UTC)
         friday_close = datetime(2026, 10, 16, 20, 0, tzinfo=UTC)
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings,
@@ -577,7 +585,7 @@ class TestDailyChangeWatch:
         now = self._FRIDAY_SESSION
         repo = _repo("100", age_hours=1.0, now=now)
         market = _market("90")
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings,
@@ -602,7 +610,7 @@ class TestDailyChangeWatch:
             settings,
             repository=repo,
             market=_market("90"),
-            push_notifier=MagicMock(),
+            push_notifier=_sent_push(),
             now=now,
             daily_change=_daily("-0.01", now),
         )
@@ -613,7 +621,7 @@ class TestDailyChangeWatch:
     def test_stale_reading_falls_back_to_the_snapshot(self, settings: Settings) -> None:
         saturday = datetime(2026, 10, 17, 9, 7, tzinfo=UTC)
         repo = _repo("100", age_hours=1.0, now=saturday)
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings,
@@ -642,7 +650,7 @@ class TestDailyChangeWatch:
                 settings,
                 repository=repo,
                 market=_market("90"),
-                push_notifier=MagicMock(),
+                push_notifier=_sent_push(),
                 now=now,
                 daily_change=daily,
             )
@@ -652,7 +660,7 @@ class TestDailyChangeWatch:
 
     def test_stock_alert_names_the_previous_close(self, settings: Settings) -> None:
         now = self._FRIDAY_SESSION
-        push = MagicMock()
+        push = _sent_push()
 
         main_watch.run_watch(
             settings,
@@ -671,7 +679,7 @@ class TestDailyChangeWatch:
         settings.symbols = []
         settings.crypto_symbols = ["BTC"]
         now = self._FRIDAY_SESSION
-        push = MagicMock()
+        push = _sent_push()
 
         main_watch.run_watch(
             settings,
@@ -698,7 +706,7 @@ class TestDailyChangeWatch:
                 settings,
                 repository=repo,
                 market=_market("90"),
-                push_notifier=MagicMock(),
+                push_notifier=_sent_push(),
                 now=now,
                 daily_change=_daily("-0.01", now),
             )
@@ -717,7 +725,7 @@ class TestDailyChangeWatch:
                 settings,
                 repository=repo,
                 market=_market("90"),
-                push_notifier=MagicMock(),
+                push_notifier=_sent_push(),
                 now=now,
                 daily_change=daily,
             )
@@ -774,7 +782,7 @@ class TestCryptoRollingWindowCooldown:
             (symbol, alerted_at.date()) for symbol in ("AAPL", "BTC")
         }
         repo.get_shock_alert_times.return_value = {"AAPL": alerted_at, "BTC": alerted_at}
-        push = MagicMock()
+        push = _sent_push()
         sent = main_watch.run_watch(
             settings,
             repository=repo,
@@ -836,7 +844,7 @@ class TestShockEscalationLadder:
 
     def _run(self, settings: Settings, repo: MagicMock, price: str) -> tuple[int, MagicMock]:
         settings.shock_escalation_enabled = True
-        push = MagicMock()
+        push = _sent_push()
         sent = main_watch.run_watch(
             settings, repository=repo, market=_market(price), push_notifier=push, now=self._NOW
         )
@@ -907,7 +915,7 @@ class TestShockEscalationLadder:
 
     def test_flag_off_never_reads_the_levels(self, settings: Settings) -> None:
         repo = self._repo("DOWN")
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings, repository=repo, market=_market("90"), push_notifier=push, now=self._NOW
@@ -930,7 +938,7 @@ class TestShockEscalationLadder:
         repo.get_shock_alert_levels.return_value = {
             "BTC": (SentShockLevel(level=1, direction=ShockDirection.DOWN),)
         }
-        push = MagicMock()
+        push = _sent_push()
 
         sent = main_watch.run_watch(
             settings,
@@ -954,7 +962,7 @@ class TestQuietHoursWatch:
 
     def _push(self, settings: Settings, now: datetime) -> MagicMock:
         settings.display_timezone = "Europe/Warsaw"
-        push = MagicMock()
+        push = _sent_push()
         main_watch.run_watch(
             settings,
             repository=_repo("100", age_hours=1.0, now=now),
@@ -1038,7 +1046,7 @@ class TestAlertContext:
         prices: dict[str, str] | None = None,
     ) -> str:
         settings.display_timezone = "Europe/Warsaw"
-        push = MagicMock()
+        push = _sent_push()
         sent = main_watch.run_watch(
             settings,
             repository=repo,
@@ -1143,7 +1151,7 @@ class TestAlertContext:
             raise RuntimeError("positions down")
 
         settings.display_timezone = "Europe/Warsaw"
-        push = MagicMock()
+        push = _sent_push()
         outcome = main_watch.scan_watch(
             settings,
             repository=repo,
@@ -1169,7 +1177,7 @@ class TestAlertContext:
         # nie dotyka tabeli `positions`.
         positions_port = mocker.patch("main_agent.build_positions_port")
         settings.portfolio_positions_enabled = False
-        push = MagicMock()
+        push = _sent_push()
 
         main_watch.run_watch(
             settings,
@@ -1227,7 +1235,7 @@ class TestPositionShareInZlotys:
         market.get_current_price.side_effect = lambda symbol: Money(
             Decimal({"AAPL": "90", "PKN": "50"}[symbol])
         )
-        push = MagicMock()
+        push = _sent_push()
 
         main_watch.scan_watch(
             settings,
@@ -1330,7 +1338,7 @@ class TestPriceLevelAlerts:
         self, settings: Settings
     ) -> None:
         repo = self._repo(self._alert("148", note="realizacja części zysku"))
-        push = MagicMock()
+        push = _sent_push()
 
         sent = self._scan(self._settings(settings), repo, "151.2", push)
 
@@ -1345,7 +1353,7 @@ class TestPriceLevelAlerts:
 
     def test_falling_through_a_level_names_the_drop(self, settings: Settings) -> None:
         repo = self._repo(self._alert("152", direction="BELOW"))
-        push = MagicMock()
+        push = _sent_push()
 
         self._scan(self._settings(settings), repo, "149.5", push)
 
@@ -1353,7 +1361,7 @@ class TestPriceLevelAlerts:
 
     def test_price_on_the_same_side_only_records_the_reading(self, settings: Settings) -> None:
         repo = self._repo(self._alert("152"))
-        push = MagicMock()
+        push = _sent_push()
 
         assert self._scan(self._settings(settings), repo, "155", push) == 0
 
@@ -1363,7 +1371,7 @@ class TestPriceLevelAlerts:
 
     def test_first_reading_is_the_reference_not_a_hit(self, settings: Settings) -> None:
         repo = self._repo(self._alert(None))
-        push = MagicMock()
+        push = _sent_push()
 
         assert self._scan(self._settings(settings), repo, "151", push) == 0
 
@@ -1390,7 +1398,7 @@ class TestPriceLevelAlerts:
             settings.model_copy(update={"price_level_alerts_enabled": False}),
             repository=repo,
             market=market,
-            push_notifier=MagicMock(),
+            push_notifier=_sent_push(),
             now=self._NOW,
         )
 
@@ -1525,7 +1533,7 @@ class TestPortfolioShockWatch:
 
     def test_correlated_small_moves_send_one_portfolio_alert(self, settings: Settings) -> None:
         repo = self._repo()
-        push = MagicMock()
+        push = _sent_push()
 
         sent = self._run(self._settings(settings), repo, push=push)
 
@@ -1541,7 +1549,7 @@ class TestPortfolioShockWatch:
 
     def test_the_alert_names_the_biggest_movers(self, settings: Settings) -> None:
         repo = self._repo()
-        push = MagicMock()
+        push = _sent_push()
         market = self._market("97", NVDA="94")  # NVDA −6%, reszta −3%: Σ = −3,75%
 
         self._run(self._settings(settings), repo, push=push, market=market)
@@ -1552,7 +1560,7 @@ class TestPortfolioShockWatch:
 
     def test_flag_off_leaves_the_watch_as_it_was(self, settings: Settings) -> None:
         repo = self._repo()
-        push = MagicMock()
+        push = _sent_push()
         loader = MagicMock(return_value=self._portfolio())
 
         sent = main_watch.scan_watch(
@@ -1570,7 +1578,7 @@ class TestPortfolioShockWatch:
         repo.save_shock_alert.assert_not_called()
 
     def test_below_the_portfolio_threshold_stays_silent(self, settings: Settings) -> None:
-        push = MagicMock()
+        push = _sent_push()
 
         sent = self._run(
             self._settings(settings), self._repo(), push=push, market=self._market("98.5")
@@ -1582,7 +1590,7 @@ class TestPortfolioShockWatch:
     def test_debounce_one_portfolio_alert_a_day(self, settings: Settings) -> None:
         repo = self._repo()
         repo.get_sent_shock_alerts.return_value = {("__PORTFOLIO__", self._NOW.date())}
-        push = MagicMock()
+        push = _sent_push()
 
         assert self._run(self._settings(settings), repo, push=push) == 0
         push.send_report.assert_not_called()
@@ -1592,7 +1600,7 @@ class TestPortfolioShockWatch:
     ) -> None:
         repo = self._repo()
         repo.get_sent_shock_alerts.return_value = {("NVDA", self._NOW.date())}
-        push = MagicMock()
+        push = _sent_push()
         market = self._market("97", NVDA="94")
 
         sent = self._run(self._settings(settings), repo, push=push, market=market)
@@ -1605,7 +1613,7 @@ class TestPortfolioShockWatch:
         self, settings: Settings
     ) -> None:
         repo = self._repo()
-        push = MagicMock()
+        push = _sent_push()
         market = self._market("97", NVDA="90")  # NVDA −10% (szok symbolu), Σ ≈ −4,75%
 
         sent = self._run(self._settings(settings), repo, push=push, market=market)
@@ -1627,7 +1635,7 @@ class TestPortfolioShockWatch:
         repo.save_shock_alert.assert_not_called()
 
     def test_no_positions_no_portfolio_alert(self, settings: Settings) -> None:
-        push = MagicMock()
+        push = _sent_push()
 
         sent = self._run(self._settings(settings), self._repo(), push=push, portfolio=None)
 
@@ -1636,7 +1644,7 @@ class TestPortfolioShockWatch:
 
     def test_positions_without_a_move_are_reported_not_guessed(self, settings: Settings) -> None:
         repo = self._repo()
-        push = MagicMock()
+        push = _sent_push()
         portfolio = self._portfolio("NVDA", "AMD", "AVGO", "OFFLIST")
         market = self._market("94", OFFLIST="100")  # watchlista −6%; OFFLIST poza watchlistą
 
@@ -1653,7 +1661,7 @@ class TestPortfolioShockWatch:
         repo = _no_snapshot_repo()
         repo.get_previous_verdict.return_value = None
         repo.get_latest_prediction.return_value = None
-        push = MagicMock()
+        push = _sent_push()
         daily = _daily("-0.035", self._NOW - timedelta(minutes=5))
 
         sent = main_watch.scan_watch(
@@ -1709,7 +1717,7 @@ class TestPortfolioShockInZlotys:
         market.get_current_price.side_effect = lambda symbol: Money(
             Decimal({"AAPL": "92", "PKN": "50"}[symbol])
         )
-        push = MagicMock()
+        push = _sent_push()
         cfg = settings.model_copy(
             update={
                 "symbols": ["AAPL", "PKN"],
@@ -1795,7 +1803,7 @@ class TestThesisInvalidationAlerts:
         self, settings: Settings
     ) -> None:
         repo = self._repo(self._open())
-        push = MagicMock()
+        push = _sent_push()
 
         sent = self._scan(self._settings(settings), repo, "117.5", push)
 
@@ -1812,13 +1820,13 @@ class TestThesisInvalidationAlerts:
 
     def test_level_above_breaks_a_bearish_thesis_on_a_rise(self, settings: Settings) -> None:
         repo = self._repo(self._open(trend="BEARISH", level="125"))
-        push = MagicMock()
+        push = _sent_push()
 
         assert self._scan(self._settings(settings), repo, "126", push) == 1
 
     def test_level_not_crossed_sends_nothing(self, settings: Settings) -> None:
         repo = self._repo(self._open())
-        push = MagicMock()
+        push = _sent_push()
 
         assert self._scan(self._settings(settings), repo, "119", push) == 0
 
@@ -1833,7 +1841,7 @@ class TestThesisInvalidationAlerts:
             settings.model_copy(update={"invalidation_level_enabled": False}),
             repository=repo,
             market=market,
-            push_notifier=MagicMock(),
+            push_notifier=_sent_push(),
             now=self._NOW,
         )
 
@@ -1902,9 +1910,9 @@ class TestThesisInvalidationAlerts:
 
 
 class TestDeliveryAwareStamps:
-    """R9.3: stempel alertu (`shock_alerts`, `price_level_alerts`, `invalidation_alerted_at`)
-    powstaje dopiero po pushu, który WYSZEDŁ. Telegram 500 nie zostawia stempla, więc
-    kolejny przebieg ponawia alert, a szok liczy się jako błąd przebiegu."""
+    """ALR-14 (D-19): stempel alertu (`shock_alerts`, `price_level_alerts`,
+    `invalidation_alerted_at`) powstaje dopiero po pushu, który WYSZEDŁ. Telegram 500 nie
+    zostawia stempla, więc kolejny przebieg ponawia alert, a szok liczy się jako błąd."""
 
     _NOW = datetime(2026, 10, 22, 15, 0, tzinfo=UTC)
 
@@ -1966,7 +1974,8 @@ class TestDeliveryAwareStamps:
 
 
 def test_watch_run_writes_a_watch_cycle_run(settings: Settings, mocker: Any) -> None:
-    # R9.4: jeden wiersz `cycle_runs` z `loop='watch'` na przebieg — ślad życia dla deadmana.
+    # NIEZ-29 (D-19): jeden wiersz `cycle_runs` z `loop='watch'` na przebieg — ślad życia
+    # dla deadmana.
     settings.cycle_runs_enabled = True
     repository = MagicMock(spec=RepositoryPort)
     mocker.patch("main_agent.build_repository", return_value=repository)
