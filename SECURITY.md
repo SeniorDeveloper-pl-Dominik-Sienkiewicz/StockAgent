@@ -89,7 +89,11 @@ read-only and make no paid calls unless switched on explicitly (`DB_WRITES_ENABL
 
 Every action is pinned to a commit SHA, every checkout drops its credentials
 (`persist-credentials: false`), and every workflow starts from read-only permissions, with
-write scopes granted to the single job that needs them. Dependencies are installed from the
+write scopes granted to the single job that needs them. A job with `contents: write` never
+runs the project's code with an API key: in the Fast Loop the attestation ledger is pushed by
+`publish-attestation-ledger` (WIA-14), and in the Slow Loop the trainer is read-only and hands
+the model weights as an artifact to `publish-model-weights`, which holds no API key, runs no
+project Python and only replaces the `model-latest` release assets. Dependencies are installed from the
 lockfile, and the CI gate fails when `uv.lock` does not match `pyproject.toml`.
 [Dependabot](.github/dependabot.yml) proposes updates of the actions and the Python
 dependencies weekly.
@@ -118,8 +122,10 @@ face it.
    compromised workflow run could therefore alter the track record, which the commit-reveal
    attestation only shows after the fact, and only once it is published.
 5. **Redaction works on known shapes.** Logs and the email are redacted for the configured
-   secret values and for recognisable key shapes; a secret shorter than 8 characters, or one
-   that is not configured and has no known shape, would print in clear in a public log.
+   secret values and for recognisable key shapes, and a configured secret that is a URL also
+   loses its path on its own (a urllib3 retry warning logs only the path); a secret shorter
+   than 8 characters, or one that is not configured and has no known shape, would print in
+   clear in a public log.
 6. **Rotation is manual.** Nothing rotates a key on its own; the
    [inventory](#secrets-inventory-and-rotation) and the 180-day warning of
    `scripts/gh-secrets-check.sh` make an overdue key visible, not rotated.

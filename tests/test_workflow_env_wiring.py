@@ -992,18 +992,24 @@ def test_fast_loop_downloads_every_configured_challenger_before_the_agent() -> N
         assert run.lstrip().startswith("if gh release download")
 
 
-def test_slow_loop_write_permission_is_scoped_to_the_trainer_job() -> None:
+def test_slow_loop_write_permission_is_scoped_to_the_publish_job() -> None:
     # BEZ-12: `contents: write` na poziomie workflowu dostałby każdy dopisany job.
-    # Upload wag do Release (CI-13) idzie domyślnym GITHUB_TOKEN, więc checkout nie
-    # potrzebuje `token:`.
+    # Upload wag do Release (CI-13) idzie domyślnym GITHUB_TOKEN joba publikacji, a trener
+    # z kluczami API czyta tylko repo, więc żaden checkout nie potrzebuje `token:`.
     workflow = ROOT / ".github" / "workflows" / "slow_loop_weekly.yml"
     spec = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    job = spec["jobs"]["retrain-predictive-model"]
-    checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses", "")))
+    jobs = spec["jobs"]
+    checkouts = [
+        step
+        for job in jobs.values()
+        for step in job["steps"]
+        if "actions/checkout" in str(step.get("uses", ""))
+    ]
 
     assert "write" not in dict(spec.get("permissions") or {}).values()
-    assert job.get("permissions") == {"contents": "write"}
-    assert "token" not in dict(checkout.get("with") or {})
+    assert jobs["retrain-predictive-model"].get("permissions") == {"contents": "read"}
+    assert jobs["publish-model-weights"].get("permissions") == {"contents": "write"}
+    assert checkouts and all("token" not in dict(s.get("with") or {}) for s in checkouts)
 
 
 # BEZ-03: GitHub maskuje sekret tylko w całości. Element sekretu CSV (jeden klucz

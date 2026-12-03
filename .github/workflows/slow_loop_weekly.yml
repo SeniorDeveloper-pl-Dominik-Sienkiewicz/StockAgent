@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read    # BEZ-12: zapis dostaje wyłącznie job trenera, nie cały workflow
+  contents: read    # BEZ-12: zapis dostaje wyłącznie job publikacji wag, nie cały workflow
 
 # CI-13: dwa treningi naraz (cron + ręczne wymuszenie) nadpisywałyby sobie asset
 # wag. Drugi run czeka w kolejce — anulowanie w połowie uploadu zostawiłoby
@@ -21,7 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write   # CI-13: tworzy Release `model-latest` i podmienia jego asset wag
+      contents: read    # BEZ-12: kod projektu z kluczami API nie dostaje tokenu z zapisem
+    outputs:
+      # Pusty, gdy trener nie zapisał żadnych wag — wtedy job publikacji się nie uruchamia.
+      weights_artifact: ${{ steps.weights.outputs.artifact-id }}
     # NIEZ-27: jedna kolejka dla wszystkich jobów piszących do bazy (Fast Loop, Slow Loop,
     # DB Migrate), bez anulowania. Na poziomie JOBA, bo grupa workflowu zostaje własna
     # (kolejka runów tego workflowu) i musi mieć inną nazwę, inaczej run czekałby na
@@ -41,7 +44,7 @@ jobs:
       - name: 📥 Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Upload wag idzie domyślnym GITHUB_TOKEN z `contents: write` tego joba.
+          # Wagi do Release wysyła job `publish-model-weights`, nie ten job.
           fetch-depth: 1
           persist-credentials: false
 
@@ -128,14 +131,68 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
+      - name: 💾 Hand the weights to the publish job
+        # Wagi championa, sidecar proweniencji (ML-22) i wagi challengera kierunku (ML-33)
+        # idą artefaktem do joba `publish-model-weights`, który jako jedyny ma zapis.
+        # ML-04: trener kończy się exit 1, gdy padł choć jeden symbol — wagi wspólnego
+        # modelu, jeśli powstały, i tak trzeba przekazać. Anulowanie (timeout) pomija krok.
+        id: weights
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: model-weights
+          path: |
+            data/models/price_predictor.ubj
+            data/models/price_predictor.json
+            data/models/price_predictor_direction.ubj
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: 📮 Mail o porażce jobu
+        # NIEZ-23: GitHub mailuje o porażce crona tylko autora ostatniej zmiany crona,
+        # a timeout i anulowanie są ciche. Bez Pythona — działa też, gdy padło `uv sync`.
+        if: failure() || cancelled()
+        env:
+          RESEND_API_KEY:  ${{ secrets.RESEND_API_KEY }}
+          DIGEST_TO_EMAIL: ${{ secrets.DIGEST_TO_EMAIL }}
+          RUN_URL:         ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS:      ${{ job.status }}
+          WORKFLOW_NAME:   ${{ github.workflow }}
+        run: scripts/notify-failure.sh "$WORKFLOW_NAME"
+
+  publish-model-weights:
+    # WIA-14 / BEZ-12: jedyny job Slow Loopa z `contents: write` i bez żadnego klucza API
+    # (poza mailem o jego porażce) — nie uruchamia kodu projektu, tylko `gh release`.
+    needs: retrain-predictive-model
+    if: ${{ !cancelled() && needs.retrain-predictive-model.outputs.weights_artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # CI-13: tworzy Release `model-latest` i podmienia jego asset wag
+    # Kolejka, nie anulowanie: przerwany upload zostawiłby Release bez pliku.
+    concurrency:
+      group: model-weights-release
+      cancel-in-progress: false
+
+    steps:
+      - name: 📥 Checkout repository
+        # Tylko skrypt alertu o porażce — bez tokenu w configu.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 📥 Download model weights
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: model-weights
+          path: data/models
+
       - name: 💾 Upload model weights (Release model-latest)
         # CI-13 (G78): wagi idą jako asset Release `model-latest`, nie commit na main —
         # bot nie omija branch protection, a binaria nie puchną w historii gita.
         # Fast Loop pobiera ten asset przed runem. Asset jest nadpisywany co tydzień,
         # więc sha256 trafia do notatek Release i podsumowania joba; predykcje niosą
         # go w przepisie (`model_version`, WIA-20).
-        # ML-04: trener kończy się exit 1, gdy padł choć jeden symbol — wagi wspólnego
-        # modelu, jeśli powstały, i tak trzeba zapisać. Anulowanie (timeout) pomija krok.
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -143,7 +200,7 @@ jobs:
           MODEL_PATH: data/models/price_predictor.ubj
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # Plik wag nie jest w repo, więc istnieje tylko, gdy ten run go wytrenował.
+          # Artefakt niesie tylko pliki, które ten run wytrenował — wagi championa mogą w nim nie być.
           if [ ! -f "$MODEL_PATH" ]; then
             echo "Trener nie wyprodukował pliku modelu (bramka albo za mało danych) — pomijam upload."
             exit 0
@@ -190,8 +247,6 @@ jobs:
           echo "Wagi challengera kierunku w Release model-latest, sha256: ${SHA256}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 📮 Mail o porażce jobu
-        # NIEZ-23: GitHub mailuje o porażce crona tylko autora ostatniej zmiany crona,
-        # a timeout i anulowanie są ciche. Bez Pythona — działa też, gdy padło `uv sync`.
         if: failure() || cancelled()
         env:
           RESEND_API_KEY:  ${{ secrets.RESEND_API_KEY }}
