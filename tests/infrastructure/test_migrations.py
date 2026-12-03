@@ -37,6 +37,14 @@ from src.domain.attestation import (
     verify,
 )
 from src.domain.calibration_curve import brier_score, log_loss
+from src.domain.paper_ledger import (
+    GENESIS_HASH,
+    LedgerRow,
+    PaperTradeEntry,
+    TradeSide,
+    chain_entry,
+    first_broken_row,
+)
 from src.domain.persona_track_record import (
     PersonaVoteOutcome,
     persona_accuracy_weights_as_of,
@@ -5416,6 +5424,11 @@ RUNNING_LOCALLY = Path(__file__).parents[2] / "docs" / "running-locally.md"
 RESTORE_RUNBOOK_HEADING = "### Restoring the evidence backup"
 RESTORE_DRILL_DB = "restore_drill"
 _RESTORE_ORDER = re.compile(r"^for table in (?P<tables>[\w ]+); do$", re.MULTILINE)
+# WIA-59: ledger ładuje osobny `psql` po pętli — jedna sesja, w której `SET
+# session_replication_role` wyłącza triggery łańcucha na czas `\copy`.
+_LEDGER_SESSION = re.compile(r"^done\n(?P<session>psql .*?)^```$", re.MULTILINE | re.DOTALL)
+_PSQL_COMMAND = re.compile(r'^\s+-c "(?P<command>.*)"(?: \\)?$', re.MULTILINE)
+_COPY_TABLE = re.compile(r"^\\copy (?P<table>\w+) ")
 _SQL_BLOCK = re.compile(r"^```sql\n(?P<sql>.*?)^```$", re.MULTILINE | re.DOTALL)
 
 _DRILL_STARTED = datetime(2026, 10, 19, 10, 0, tzinfo=UTC)
@@ -5429,18 +5442,115 @@ _OPEN_PREDICTION_ID = "00000000-0000-4000-8000-000000000003"
 _STALE_PREDICTION_ID = "00000000-0000-4000-8000-000000000004"
 
 
-def _restore_runbook() -> tuple[list[str], str]:
-    """Kolejność ładowania (pętla `\\copy`) i blok SQL po załadowaniu z runbooka
-    w running-locally.md — test wykonuje dokładnie to, co dokument każe zrobić."""
+def _restore_runbook() -> tuple[list[str], list[str], str]:
+    """Kolejność ładowania (pętla `\\copy`), polecenia sesji ledgera i blok SQL po
+    załadowaniu z runbooka w running-locally.md — test wykonuje dokładnie to, co
+    dokument każe zrobić."""
     text = RUNNING_LOCALLY.read_text(encoding="utf-8")
     _, found, after = text.partition(RESTORE_RUNBOOK_HEADING)
     assert found, f"running-locally.md nie ma runbooka „{RESTORE_RUNBOOK_HEADING}”"
     section = re.split(r"^#{1,3} ", after, maxsplit=1, flags=re.MULTILINE)[0]
     order = _RESTORE_ORDER.search(section)
+    ledger = _LEDGER_SESSION.search(section)
     block = _SQL_BLOCK.search(section)
     assert order is not None, "runbook bez pętli `for table in …` ładującej CSV"
+    assert ledger is not None, "runbook bez sesji `psql` ładującej ledger po pętli"
     assert block is not None, "runbook bez bloku ```sql po załadowaniu"
-    return order["tables"].split(), block["sql"]
+    commands = [m["command"] for m in _PSQL_COMMAND.finditer(ledger["session"])]
+    return order["tables"].split(), commands, block["sql"]
+
+
+def _ledger_rows(*opened: tuple[str, str, int], closed: dict[str, float]) -> list[dict[str, Any]]:
+    """Wiersze `paper_trades` w kształcie PostgREST, połączone łańcuchem domeny od
+    genezy; `closed` — cena wyjścia pozycji zamkniętych przy rozliczeniu."""
+    rows: list[dict[str, Any]] = []
+    head = GENESIS_HASH
+    for seq, (prediction_id, symbol, hours_ago) in enumerate(opened, start=1):
+        entry_ts = _DRILL_STARTED - timedelta(hours=hours_ago)
+        row = chain_entry(
+            PaperTradeEntry(
+                prediction_id=prediction_id,
+                symbol=symbol,
+                side=TradeSide.LONG,
+                entry_price=Decimal("185.25"),
+                entry_ts=entry_ts,
+                cost_bps=Decimal("10"),
+            ),
+            head,
+        )
+        exit_price = closed.get(prediction_id)
+        settled = exit_price is not None
+        rows.append(
+            {
+                "seq": seq,
+                "prediction_id": prediction_id,
+                "symbol": symbol,
+                "side": "long",
+                "entry_price": 185.25,
+                "entry_ts": entry_ts.isoformat(),
+                "weight": 1.0,
+                "cost_bps": 10.0,
+                "prev_hash": row.prev_hash,
+                "row_hash": row.row_hash,
+                "exit_price": exit_price,
+                "exit_ts": (entry_ts + timedelta(hours=12)).isoformat() if settled else None,
+                "pnl": 0.01 if settled else None,
+                "exit_reason": "settled" if settled else None,
+                "recorded_at": entry_ts.isoformat(),
+            }
+        )
+        head = row.row_hash
+    return rows
+
+
+def _restore(cur: psycopg2.extensions.cursor, export: dict[str, bytes]) -> list[str]:
+    """Kroki 3 i 4 runbooka na jednym połączeniu (jak jedna sesja `psql` ledgera);
+    zwraca tabele w kolejności ładowania."""
+    order, ledger_session, post_load_sql = _restore_runbook()
+    for table in order:
+        _copy_csv(cur, table, export[f"{table}.csv"])
+    loaded = list(order)
+    for command in ledger_session:
+        copy = _COPY_TABLE.match(command)
+        if copy is None:
+            cur.execute(command)
+            continue
+        _copy_csv(cur, copy["table"], export[f"{copy['table']}.csv"])
+        loaded.append(copy["table"])
+    cur.execute(post_load_sql)
+    return loaded
+
+
+def _restored_ledger(cur: psycopg2.extensions.cursor) -> list[tuple[int, LedgerRow]]:
+    """Odtworzony ledger w kolejności `seq` jako wiersze łańcucha domeny."""
+    cur.execute(
+        "SELECT seq, prediction_id::text, symbol, side, entry_price, entry_ts, cost_bps, "
+        "weight, prev_hash, row_hash FROM paper_trades ORDER BY seq"
+    )
+    ledger: list[tuple[int, LedgerRow]] = []
+    for (
+        seq,
+        prediction_id,
+        symbol,
+        side,
+        price,
+        entry_ts,
+        cost,
+        weight,
+        prev,
+        own,
+    ) in cur.fetchall():
+        entry = PaperTradeEntry(
+            prediction_id=prediction_id,
+            symbol=symbol,
+            side=TradeSide(side),
+            entry_price=price,
+            entry_ts=entry_ts,
+            cost_bps=cost,
+            weight=weight,
+        )
+        ledger.append((seq, LedgerRow(entry=entry, prev_hash=prev, row_hash=own)))
+    return ledger
 
 
 def _committed_row(
@@ -5534,6 +5644,7 @@ def _evidence_export(*extra_predictions: dict[str, Any]) -> dict[str, bytes]:
                 "confidence": 0.8,
                 "reasoning": "Fosa.",
                 "key_factors": ["moat", "FCF"],
+                "round": 1,
             },
             {
                 "id": 42,
@@ -5545,6 +5656,19 @@ def _evidence_export(*extra_predictions: dict[str, Any]) -> dict[str, bytes]:
                 "confidence": 0.6,
                 "reasoning": "Refleksywność.",
                 "key_factors": ["makro"],
+                "round": 1,
+            },
+            {
+                "id": 43,
+                "prediction_id": first,
+                "symbol": "AAPL",
+                "timestamp": (_DRILL_STARTED - timedelta(hours=48)).isoformat(),
+                "investor_name": "Buffett",
+                "recommendation": "HOLD",
+                "confidence": 0.7,
+                "reasoning": "Rewizja po debacie.",
+                "key_factors": ["moat"],
+                "round": 2,
             },
         ],
         "model_scorecards": [
@@ -5558,6 +5682,49 @@ def _evidence_export(*extra_predictions: dict[str, Any]) -> dict[str, bytes]:
                 "n_folds": 5,
                 "n_samples": 240,
                 "timestamp": _DRILL_STARTED.isoformat(),
+            }
+        ],
+        "paper_trades": _ledger_rows(
+            (first, "AAPL", 48),
+            (second, "AAPL", 24),
+            (_OPEN_PREDICTION_ID, "MSFT", 2),
+            closed={first: 188.0, second: 183.4},
+        ),
+        "reference_predictions": [
+            {
+                "id": 5,
+                "symbol": "AAPL",
+                "read_at": (_DRILL_STARTED - timedelta(days=7)).isoformat(),
+                "price": 180.0,
+                "predicted_trend": "BULLISH",
+                "recipe_version": "reference-v1",
+                "outcome": "HIT",
+                "settled_price": 185.0,
+                "settled_at": _DRILL_STARTED.isoformat(),
+                "created_at": (_DRILL_STARTED - timedelta(days=7)).isoformat(),
+            }
+        ],
+        "shadow_predictions": [
+            {
+                "id": 9,
+                "prediction_id": first,
+                "symbol": "AAPL",
+                "model_name": "champion",
+                "model_version": "ab" * 32,
+                "predicted_return": 0.004,
+                "proba": None,
+                "predicted_trend": None,
+                "confidence_score": None,
+                "created_at": (_DRILL_STARTED - timedelta(hours=48)).isoformat(),
+            }
+        ],
+        "regime_history": [
+            {
+                "id": 3,
+                "cycle_at": (_DRILL_STARTED - timedelta(hours=1)).isoformat(),
+                "raw_regime": "NEUTRAL",
+                "regime": "RISK_OFF",
+                "streak": 1,
             }
         ],
     }
@@ -5612,13 +5779,9 @@ class TestEvidenceRestoreDrill:
     ) -> None:
         export = _evidence_export()
         manifest = json.loads(export[MANIFEST_NAME])
-        order, post_load_sql = _restore_runbook()
 
-        assert sorted(order) == sorted(manifest["tables"])
         with restore_drill_conn.cursor() as cur:
-            for table in order:
-                _copy_csv(cur, table, export[f"{table}.csv"])
-            cur.execute(post_load_sql)
+            order = _restore(cur, export)
 
             counts: dict[str, int] = {}
             for table in order:
@@ -5633,12 +5796,24 @@ class TestEvidenceRestoreDrill:
             )
             restored = {row[0]: row[1:] for row in cur.fetchall()}
             next_ids: dict[str, tuple[int, int]] = {}
-            for table in ("council_votes", "model_scorecards"):
-                cur.execute(sql.SQL("SELECT max(id) FROM {}").format(sql.Identifier(table)))
+            for table, column in (
+                ("council_votes", "id"),
+                ("model_scorecards", "id"),
+                ("reference_predictions", "id"),
+                ("shadow_predictions", "id"),
+                ("regime_history", "id"),
+                ("paper_trades", "seq"),
+            ):
+                cur.execute(
+                    sql.SQL("SELECT max({}) FROM {}").format(
+                        sql.Identifier(column), sql.Identifier(table)
+                    )
+                )
                 max_id = cur.fetchone()[0]
-                cur.execute("SELECT nextval(pg_get_serial_sequence(%s, 'id'))", (table,))
+                cur.execute("SELECT nextval(pg_get_serial_sequence(%s, %s))", (table, column))
                 next_ids[table] = (max_id, cur.fetchone()[0])
 
+        assert sorted(order) == sorted(manifest["tables"])
         assert counts == {table: meta["rows"] for table, meta in manifest["tables"].items()}
         assert counts["prediction_logs"] == 3
         # Dwie rozliczone predykcje bez flag jakości — widok liczy się z odtworzonych danych.
@@ -5683,12 +5858,9 @@ class TestEvidenceRestoreDrill:
             settled_price=186.0,
         )
         export = _evidence_export({**stale, "stale_quote": True})
-        order, post_load_sql = _restore_runbook()
 
         with restore_drill_conn.cursor() as cur:
-            for table in order:
-                _copy_csv(cur, table, export[f"{table}.csv"])
-            cur.execute(post_load_sql)
+            _restore(cur, export)
             cur.execute("SELECT id::text, stale_quote FROM prediction_logs")
             marks = dict(cur.fetchall())
             cur.execute("SELECT id::text FROM ml_feature_store")
@@ -5697,3 +5869,75 @@ class TestEvidenceRestoreDrill:
         assert marks[_STALE_PREDICTION_ID] is True
         assert {marks[prediction_id] for prediction_id in _PUBLISHED_REVEAL_SALTS} == {None}
         assert training_ids == set(_PUBLISHED_REVEAL_SALTS)
+
+    def test_restored_ledger_chain_verifies(
+        self, restore_drill_conn: psycopg2.extensions.connection
+    ) -> None:
+        # WIA-59: bez `seq`, `prev_hash` i `row_hash` w kopii odtworzony ledger nie
+        # dowodzi niczego; z nimi łańcuch od genezy liczy się funkcją domeny.
+        with restore_drill_conn.cursor() as cur:
+            _restore(cur, _evidence_export())
+            ledger = _restored_ledger(cur)
+            cur.execute("SELECT seq, exit_reason FROM paper_trades ORDER BY seq")
+            closes = dict(cur.fetchall())
+
+        assert [seq for seq, _ in ledger] == [1, 2, 3]
+        assert ledger[0][1].prev_hash == GENESIS_HASH
+        assert first_broken_row([row for _, row in ledger]) is None
+        assert closes == {1: "settled", 2: "settled", 3: None}
+
+    def test_a_ledger_row_appended_after_restore_chains_to_the_head(
+        self, restore_drill_conn: psycopg2.extensions.connection
+    ) -> None:
+        # Po `RESET session_replication_role` trigger głowy łańcucha znów działa, a
+        # krok 4 przesunął identity `seq` — kolejny zapis Fast Loopa dopina się do głowy.
+        stale = _committed_row(
+            _STALE_PREDICTION_ID, symbol="MSFT", hours_ago=1, salt="sol-nowa", settled_price=None
+        )
+        with restore_drill_conn.cursor() as cur:
+            _restore(cur, _evidence_export(stale))
+            cur.execute("SHOW session_replication_role")
+            role = cur.fetchone()[0]
+            restored = _restored_ledger(cur)
+            head_seq, head = restored[-1][0], restored[-1][1].row_hash
+            appended = chain_entry(
+                PaperTradeEntry(
+                    prediction_id=_STALE_PREDICTION_ID,
+                    symbol="MSFT",
+                    side=TradeSide.SHORT,
+                    entry_price=Decimal("186.1"),
+                    entry_ts=_DRILL_STARTED,
+                    cost_bps=Decimal("10"),
+                ),
+                head,
+            )
+            cur.execute(
+                "INSERT INTO paper_trades (prediction_id, symbol, side, entry_price, entry_ts, "
+                "weight, cost_bps, prev_hash, row_hash) "
+                "VALUES (%s, 'MSFT', 'short', 186.1, %s, 1, 10, %s, %s) RETURNING seq",
+                (_STALE_PREDICTION_ID, _DRILL_STARTED, appended.prev_hash, appended.row_hash),
+            )
+            new_seq = cur.fetchone()[0]
+            chain = _restored_ledger(cur)
+
+        assert role == "origin"
+        assert new_seq == head_seq + 1
+        assert chain[-1][1].prev_hash == head
+        assert first_broken_row([row for _, row in chain]) is None
+
+    def test_round_two_votes_restore_without_conflict(
+        self, restore_drill_conn: psycopg2.extensions.connection
+    ) -> None:
+        # ML-40: głos rundy 2 tej samej persony wraca obok rundy 1, bo kopia niesie
+        # `round` — bez niego oba dostałyby domyślne 1 i złamały klucz z 082.
+        first = next(iter(_PUBLISHED_REVEAL_SALTS))
+        with restore_drill_conn.cursor() as cur:
+            _restore(cur, _evidence_export())
+            cur.execute(
+                "SELECT investor_name, round FROM council_votes WHERE prediction_id = %s "
+                "ORDER BY id",
+                (first,),
+            )
+            votes = cur.fetchall()
+
+        assert votes == [("Buffett", 1), ("Soros", 1), ("Buffett", 2)]
