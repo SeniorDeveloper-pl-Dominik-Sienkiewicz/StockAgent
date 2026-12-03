@@ -452,7 +452,7 @@ starts the adapter. *Gains:* the weekly benchmark cannot go dark unseen, and a s
 
 ### D-19 · The heartbeat says whether the owner got the report
 
-**Date** 2026-12-03 · **Status** in force, refines NIEZ-13 · **Commits** `2613eb3`, `87e4732`
+**Date** 2026-12-03, extended 2026-12-04 · **Status** in force, refines NIEZ-13 · **Commits** `2613eb3`, `87e4732`, `1fc244c`, `f9918eb`
 
 The external heartbeat (NIEZ-13) pinged `ok` on exit 0, and an undelivered report keeps exit 0
 by the resilience rule (NIEZ-12, NIEZ-38), so a week of reports lost to a Resend outage or to
@@ -469,12 +469,30 @@ report, ping on the exit code alone. The deadman, which has no heartbeat, exits 
 on and its notifier is a `NullNotifier`, instead of logging that it sent the alert; with the email
 off it logs that no channel is configured and exits 0.
 
+*Per-loop checks (2026-12-04).* One `HEARTBEAT_URL` shared by three loops let a ping from one
+loop hide the silence of another, so the secret is split into `HEARTBEAT_URL_FAST`,
+`HEARTBEAT_URL_SLOW` and `HEARTBEAT_URL_WATCH`, one external check each; `build_heartbeat(settings,
+loop)` reads only its own loop's field and each workflow maps only its own secret.
+`ReportNotifierPort.send_report` now returns the `DeliveryStatus` of the send: Telegram and Slack
+return `FAILED` on a transport error or an HTTP status from 400 up instead of only logging it,
+the Null channel returns `SKIPPED`, and the composite channel returns `FAILED` when any child
+failed. Every caller reads it: Shock Watch stamps `shock_alerts`, `price_level_alerts` and
+`invalidation_alerted_at` only after a `SENT` push (ALR-14, `src/application/watch_delivery.py`),
+so an undelivered alert is retried by the next hourly run; a `FAILED` recap is flagged undelivered
+like a failed email; the deadman exits 1 when its alert was not sent. Shock Watch writes a
+`cycle_runs` row with `loop='watch'` behind `cycle_runs_enabled`, and the deadman expects one within
+`liveness_watch_max_gap_h` (config 3 h; checked only after `gate_flags_by_schema`, so a database
+without the migration raises no false alarm). When the pooled model of the Slow Loop fails, the
+trainer raises a CRITICAL `Model` alert before the recap, while the exit code stays 0. The cost: a
+recap pushed to a composite channel counts as undelivered when one of its children failed, even if
+another one sent it — the stricter reading, chosen so a dead channel is never hidden by a live one.
+
 *Costs:* the external check turns red on a mail outage although the predictions ran and were
 saved, and a fork or a fresh setup with the email on but no secrets alarms until the secrets are
 set or the email is switched off. *Gains:* a silent mailbox can no longer pass for a quiet week,
 and every job reports a missing channel the same way.
 
-**Guards** [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `TestDeliveryAwareHeartbeat::test_an_undelivered_report_pings_failure_while_exit_stays_zero`, `TestDeliveryAwareHeartbeat::test_a_run_ending_before_delivery_pings_success` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestUndeliveredReportSignal::test_enabled_mail_without_secrets_is_flagged_undelivered` · [`tests/application/test_report_delivery.py`](../tests/application/test_report_delivery.py) `TestReportUndelivered::test_skipped_email_with_notifications_on_is_undelivered` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestWeeklyRecapWiring::test_undelivered_recap_pings_heartbeat_failure` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_overdue_job_with_notifications_on_and_no_channel_exits_one`
+**Guards** [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `TestDeliveryAwareHeartbeat::test_an_undelivered_report_pings_failure_while_exit_stays_zero`, `TestDeliveryAwareHeartbeat::test_a_run_ending_before_delivery_pings_success` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestUndeliveredReportSignal::test_enabled_mail_without_secrets_is_flagged_undelivered` · [`tests/application/test_report_delivery.py`](../tests/application/test_report_delivery.py) `TestReportUndelivered::test_skipped_email_with_notifications_on_is_undelivered` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestWeeklyRecapWiring::test_undelivered_recap_pings_heartbeat_failure` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_overdue_job_with_notifications_on_and_no_channel_exits_one` · [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `test_each_loop_pings_its_own_url` · [`tests/test_workflow_policy.py`](../tests/test_workflow_policy.py) `test_each_scheduled_loop_maps_its_own_heartbeat_secret` · [`tests/test_main_watch.py`](../tests/test_main_watch.py) `TestDeliveryAwareStamps`, `test_watch_run_writes_a_watch_cycle_run` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_watch_silent_past_its_gap_raises_a_shock_watch_alert`, `test_missing_schema_version_gives_no_shock_watch_alarm` · [`tests/infrastructure/test_composite_notifier.py`](../tests/infrastructure/test_composite_notifier.py), [`test_telegram_notifier.py`](../tests/infrastructure/test_telegram_notifier.py), [`test_slack_notifier.py`](../tests/infrastructure/test_slack_notifier.py) `test_http_error_returns_failed_delivery` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestPooledTrainingLoop::test_failed_shared_model_raises_a_critical_model_alert`
 
 ### D-20 · Strong consensus needs a quorum of answers
 
