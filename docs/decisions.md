@@ -500,6 +500,54 @@ one surviving voice as the council's agreement, and the cycle ceiling holds for 
 
 **Guards** [`tests/domain/test_council.py`](../tests/domain/test_council.py) `TestConsensusQuorum::test_strong_consensus_needs_a_quorum_of_answers`, `TestConsensusQuorum::test_quorum_leaves_consensus_strength_unchanged` · [`tests/application/test_report_signals.py`](../tests/application/test_report_signals.py) `TestBuildTradeSignalsSizeBand::test_council_below_quorum_gives_starter_band` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestReflectMistakeDiagnosisGatedByVolatility::test_reflect_diagnosis_respects_cycle_cap`, `TestEmbeddingPersistence::test_embedding_failure_is_attempted_once_per_symbol` · [`tests/infrastructure/test_openai_embeddings.py`](../tests/infrastructure/test_openai_embeddings.py) `TestRetryAndQuota::test_exhausted_rate_limit_raises_quota_exhausted`
 
+### D-21 · A missing `schema_version()` is proof, not doubt
+
+**Date** 2026-12-03 · **Status** in force, refines the NIEZ-30 schema gate (owner's fail-open decision of 2026-10-24) · **Commits** `5107d8e`, `77500d1`
+
+The schema gate (`evaluate_schema_gate`, NIEZ-30) asks the database for its newest applied
+migration through `schema_version()` (migration `071`) and switches off, for the run, every
+enabled flag whose migration the database lacks. On 2026-10-24 the owner chose fail-open: when the
+version cannot be learned, the flags stay on. That rule also covered the function itself being
+absent (`NotFound`, PGRST202), yet an absent function is not missing information: it proves the
+database stands before `071`. A flag such as `paper_ledger_enabled` (`073`) or
+`stale_quote_enabled` (`055`) then stayed on against a schema that cannot take its writes, and
+the first write failed with PGRST204. A `NotFound` from `schema_version()` now reads as version 0:
+every enabled flag mapped in `FLAG_REQUIRED_MIGRATION` is switched off for the run, with one
+WARNING alert in the mail banner saying the database has no `schema_version()` (migration `071`)
+and pointing at the DB Migrate workflow. Every other `PortError` (the database does not answer)
+and an answer that is not an integer keep the 2026-10-24 outcome: flags stay on, one WARNING in
+the log and a note in the run summary.
+
+*Costs:* a database that is merely older than `071` runs without every migration-bound feature
+until DB Migrate runs. *Gains:* no flag writes into a schema that is proven not to have its
+column, and the owner sees why in the mail instead of in a lost prediction.
+
+**Guards** [`tests/application/test_schema_gate.py`](../tests/application/test_schema_gate.py) `test_missing_schema_version_switches_off_flags_needing_071_or_later`, `test_missing_schema_version_also_switches_off_flags_below_071`, `test_unreachable_database_keeps_flags_on` · [`tests/test_schema_gate_wiring.py`](../tests/test_schema_gate_wiring.py) `TestFastLoopSchemaGate::test_a_missing_schema_function_switches_the_flags_off_with_an_alert`, `TestSlowLoopSchemaGate::test_a_missing_schema_function_switches_the_flags_off`
+
+### D-22 · An expired paper position closes at entry, P/L 0
+
+**Date** 2026-12-03 · **Status** in force, refines WIA-59 and WIA-49 · **Commits** `5f80f47`, `77500d1`
+
+The paper ledger (`paper_trades`, WIA-59) opens a position when a prediction is saved and closes
+it when reflect settles the prediction. A prediction older than the reflect window is flagged
+`expired_unverified` (WIA-49) and is never settled, so its position stayed open for good. After
+the symbol loop of every Fast Loop, `CloseExpiredPaperTradesUseCase` now expires stale
+predictions as before (every run, whatever the ledger flag) and, with `paper_ledger_enabled`,
+closes each open position of an expired prediction at its entry price with P/L 0 and
+`exit_reason = 'expired'` (`ExitReason.EXPIRED`, migration `086` widens the CHECK). The equity
+curve takes only `settled` closes, so an expiry never moves it. Before `086` is applied the close
+is refused by the CHECK, translated to `PortError`, logged, and retried on the next run, so the
+sweep needs no new flag. In the same change reflect closes a position from its ledger entry
+(`get_open_paper_trade`: side and entry price as first recorded) instead of from the prediction
+row, which a same-hour re-run can overwrite; with no open entry there is nothing to close.
+
+*Costs:* an expired position counts as a closed trade with no result, and a database without
+`086` logs one warning per open expired position per run until it is migrated. *Gains:* the
+public ledger has no positions open forever, and a re-run can no longer change the side or price
+a position closes from.
+
+**Guards** [`tests/application/test_close_expired_paper_trades.py`](../tests/application/test_close_expired_paper_trades.py) `test_a_failed_close_is_retried_next_run`, `test_a_failed_expiry_of_stale_predictions_is_logged_not_raised`, `test_stale_predictions_expire_with_the_ledger_off` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestExpiredPaperTrades::test_expired_prediction_closes_its_paper_trade` · [`tests/application/test_report_evidence.py`](../tests/application/test_report_evidence.py) `TestLedgerCurve::test_expired_close_stays_out_of_the_curve` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestPaperLedgerInGraph::test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction`
+
 ## Flag rationale
 
 Why each feature flag exists, what it replaced, what it costs and how its design was settled:
