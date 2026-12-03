@@ -551,6 +551,72 @@ def test_harden_runner_never_blocks_traffic() -> None:
         assert "allowed-endpoints" not in inputs, "allowlista należy do trybu block"
 
 
+# WIA-14 i BEZ-12: token z `contents: write` może przepisać repo i Release. Kod z lockfile'a
+# uruchomiony obok kluczy API w takim jobie (kompromitacja zależności) dostałby jedno i drugie,
+# więc zapis należy do osobnego joba bez kluczy, jak `publish-attestation-ledger`.
+def _grants_contents_write(spec: dict[str, Any], job: dict[str, Any]) -> bool:
+    permissions = job.get("permissions", spec.get("permissions"))
+    if isinstance(permissions, str):
+        return permissions == "write-all"
+    return dict(permissions or {}).get("contents") == "write"
+
+
+def test_write_scoped_jobs_run_no_project_code_with_secrets() -> None:
+    write_scoped = [
+        (workflow, name)
+        for workflow, name in _job_ids()
+        if _grants_contents_write(
+            _workflow_specs()[workflow], _jobs(_workflow_specs()[workflow])[name]
+        )
+    ]
+
+    assert write_scoped, "żaden job z `contents: write` — strażnik nie ma czego pilnować"
+    offenders = [
+        f"{workflow}:{name}"
+        for workflow, name in write_scoped
+        if _runs_project_code_with_secrets(_jobs(_workflow_specs()[workflow])[name])
+    ]
+    assert offenders == [], (
+        f"job z `contents: write` uruchamia kod projektu z kluczami: {offenders}"
+    )
+
+
+MODEL_RELEASE_UPLOAD = "gh release upload model-latest"
+# Mail o porażce jobu (NIEZ-23) to jedyny krok publikacji wag, który czyta sekrety.
+FAILURE_ALERT_SECRETS = frozenset({"RESEND_API_KEY", "DIGEST_TO_EMAIL"})
+_SECRET_REFERENCE = re.compile(r"secrets\.(\w+)")
+
+
+def test_model_weights_are_published_by_a_job_without_api_keys() -> None:
+    spec = _workflow_specs()["slow_loop_weekly.yml"]
+    jobs = _jobs(spec)
+    publishers = [
+        name
+        for name, job in jobs.items()
+        if any(MODEL_RELEASE_UPLOAD in str(step.get("run", "")) for step in job.get("steps", []))
+    ]
+
+    assert publishers == ["publish-model-weights"], publishers
+    publisher = jobs["publish-model-weights"]
+    assert publisher.get("permissions") == {"contents": "write"}
+    assert jobs["retrain-predictive-model"].get("permissions") == {"contents": "read"}
+    assert "needs" in publisher and "!cancelled()" in str(publisher.get("if", ""))
+    leaked = [
+        secret
+        for step in publisher.get("steps", [])
+        for secret in _SECRET_REFERENCE.findall(yaml.safe_dump(step))
+        if not (
+            "scripts/notify-failure.sh" in str(step.get("run", ""))
+            and secret in FAILURE_ALERT_SECRETS
+        )
+    ]
+    assert leaked == [], f"job publikacji wag czyta sekrety: {leaked}"
+    assert "secrets." not in yaml.safe_dump(publisher.get("env") or {})
+    scripts = " ".join(str(step.get("run", "")) for step in publisher.get("steps", []))
+    assert not re.search(r"\b(uv|uvx|python3?|pip)\b", scripts), "job publikacji uruchamia Pythona"
+    assert "scripts/notify-failure.sh" in str(publisher["steps"][-1].get("run", ""))
+
+
 # CI-18: job z entry-pointem (`python main_*.py`) i jego sekretami nie potrzebuje pytesta,
 # mypy, ruffa ani testcontainers, więc kod z grupy dev nie trafia do środowiska z kluczami.
 # Bramka (ci.yml) i joby, które same uruchamiają pytest (smoke, mutmut TEST-35), synchronizują

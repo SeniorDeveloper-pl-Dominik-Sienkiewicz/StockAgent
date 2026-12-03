@@ -17,6 +17,7 @@ from src.infrastructure.logging_redaction import (
     RedactingFormatter,
     configure_logging,
 )
+from src.infrastructure.logging_setup import configure_logging as configure_entrypoint_logging
 
 AV_KEYS = ["AVKEY-literal-0001", "AVKEY-literal-0002"]
 
@@ -121,3 +122,25 @@ def test_configure_logging_wraps_existing_handlers_once() -> None:
     assert formatter.inner is original
     assert handlers == [handler]
     assert stream.getvalue() == "*** via ?token=***\n"
+
+
+def test_retry_warning_does_not_leak_a_secret_url_path() -> None:
+    # Ostrzeżenie urllib3 o ponowieniu niesie samą ścieżkę żądania — przy heartbeacie to
+    # UUID check'a, czyli sekret, który pozwala fałszywie pingować albo ciszyć alarm.
+    heartbeat = "https://hc-ping.com/0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10"
+    stream = io.StringIO()
+
+    with _bare_root():
+        configure_entrypoint_logging(
+            "main_agent", [heartbeat], environ={"LOG_FORMAT": "text"}, stream=stream
+        )
+        logging.getLogger("urllib3.connectionpool").warning(
+            "Retrying (%r) after connection broken by '%r': %s",
+            "Retry(total=2, connect=None, read=None, redirect=None, status=None)",
+            "ConnectTimeoutError('timed out')",
+            "/0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10/fail",
+        )
+
+    output = stream.getvalue()
+    assert "Retrying" in output
+    assert "0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10" not in output
