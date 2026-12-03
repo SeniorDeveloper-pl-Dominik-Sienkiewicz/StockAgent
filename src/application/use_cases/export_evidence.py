@@ -2,9 +2,10 @@
 
 Track record to główny dowód decyzji 1 („żywy, weryfikowalny dowód”), a plan
 Free Supabase nie ma PITR: utrata projektu albo migracja z DROP kasuje go cały.
-Eksport czyta kolumny z listy dozwolonych z `prediction_logs`, `council_votes`
-i `model_scorecards`, składa CSV per tabela plus manifest i oddaje je magazynowi,
-który szyfruje je przed zapisem (`EvidenceArchivePort`).
+Eksport czyta kolumny z listy dozwolonych z każdej relacji „Model output” w
+docs/data-and-access.md (poza `EVIDENCE_EXCLUDED`), składa CSV per tabela plus
+manifest i oddaje je magazynowi, który szyfruje je przed zapisem
+(`EvidenceArchivePort`).
 
 Lista dozwolonych, nie lista zakazanych: nowa kolumna nie wejdzie sama. Poza nią
 zostają embeddingi, sól commitmentów (nie może wyciec przed revealem), tekst
@@ -62,7 +63,18 @@ EVIDENCE_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "interval_high",  # 032
         "gate_delta",  # 034
         "experiment_arms",  # 037
-        "stale_quote",  # 055 — tylko ze `stale_quote_enabled` (NIEZ-50)
+        "commitment_payload",  # 043 — kanoniczny JSON bez soli
+        "correction_category",  # 046
+        "trend_probabilities",  # 051
+        "settlement_close_price",  # 059
+        "settlement_session_date",  # 059
+        "settlement_source",  # 059
+        "is_trend_correct_session_close",  # 059
+        "entry_price",  # 072
+        "invalidation_price",  # 074
+        "invalidation_alerted_at",  # 074
+        # 055 — ostatnia, bo czytana tylko ze `stale_quote_enabled` (NIEZ-50)
+        "stale_quote",
     ),
     "council_votes": (  # 007
         "id",
@@ -74,6 +86,7 @@ EVIDENCE_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "confidence",
         "reasoning",
         "key_factors",
+        "round",  # 082 — bez niej głos rundy 2 wraca jako 1 i łamie unikalny klucz (ML-40)
     ),
     "model_scorecards": (  # 019
         "id",
@@ -87,7 +100,76 @@ EVIDENCE_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "timestamp",
         "drift_baseline_rmse",  # 028
         "llm_baseline_rmse",  # 028
+        "run_id",  # 049
+        "feature_stats",  # 052
+        "weights_sha256",  # 060
+        "dataset_sha256",  # 064 — proweniencja treningu (ML-22)
+        "data_start",  # 064
+        "data_end",  # 064
+        "n_per_symbol",  # 064
+        "training_params",  # 064
+        "library_version",  # 064
+        "feature_set_version",  # 064
+        "git_sha",  # 064
+        "label_overlap_count",  # 064
+        "label_overlap_measured",  # 064
     ),
+    # WIA-59: pierwsza kolumna to klucz stronicowania — `seq` oddaje ledger w kolejności
+    # łańcucha, a `prev_hash` i `row_hash` pozwalają zweryfikować go po odtworzeniu.
+    "paper_trades": (  # 073
+        "seq",
+        "prediction_id",
+        "symbol",
+        "side",
+        "entry_price",
+        "entry_ts",
+        "weight",
+        "cost_bps",
+        "prev_hash",
+        "row_hash",
+        "exit_price",
+        "exit_ts",
+        "pnl",
+        "exit_reason",
+        "recorded_at",
+    ),
+    "reference_predictions": (  # 042 — sygnał referencyjny (WIA-24)
+        "id",
+        "symbol",
+        "read_at",
+        "price",
+        "predicted_trend",
+        "recipe_version",
+        "outcome",
+        "settled_price",
+        "settled_at",
+        "created_at",
+    ),
+    "shadow_predictions": (  # 075 — champion i challengerzy (ML-33)
+        "id",
+        "prediction_id",
+        "symbol",
+        "model_name",
+        "model_version",
+        "predicted_return",
+        "proba",
+        "created_at",
+        "predicted_trend",  # 083 — wariant promptu w cieniu (EXP-26)
+        "confidence_score",  # 083
+    ),
+    "regime_history": (  # 033 — histereza reżimu (ALR-03)
+        "id",
+        "cycle_at",
+        "raw_regime",
+        "regime",
+        "streak",
+    ),
+}
+
+# Relacje „Model output” spoza kopii — każda z powodem; zbiór rozłączny z
+# `EVIDENCE_COLUMNS`, a oba razem pokrywają tabelę Relations (NIEZ-32).
+EVIDENCE_EXCLUDED: Mapping[str, str] = {
+    "digests": "indeks prywatnego archiwum w Storage (MAIL-24), odbudowywany z niego",
 }
 
 

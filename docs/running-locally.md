@@ -442,7 +442,7 @@ Beyond that list expect the runner's own infrastructure (the Actions cache and a
 
 **External heartbeat (NIEZ-13).** A watchdog on GitHub Actions dies with it, and GitHub disables the crons of a repository after 60 days without activity (the 08-18 → 10-15 gap lasted 58 days), so the liveness signal comes from outside. Fast Loop, Slow Loop and Shock Watch ping the URL in the `HEARTBEAT_URL` secret once, at the end of the run, through `HeartbeatPort` ([`src/infrastructure/adapters/http_heartbeat.py`](../src/infrastructure/adapters/http_heartbeat.py)): a run that exits 0 and delivered its report sends `GET <URL>`; any other exit code (1, or 2 for the FIN-35 refusal), a crash, and a run whose report did not reach the owner send `GET <URL>/fail`, the healthchecks.io convention (D-19). The report counts as undelivered when its email failed, or when the email is on (`notifications_enabled = true`) and no email channel sent it — missing Resend secrets build a `NullNotifier`, which is not silence; the exit code stays 0 (NIEZ-12). A run that ends before the delivery phase (the NYSE closure without crypto) and Shock Watch, which has no report, ping on the exit code alone. The daily deadman has no heartbeat of its own: with the email on and no channel it exits 1, so the run fails visibly (GitHub's failed-run notification) instead of logging that the alert went out. A missed ping inside the check's period is the alarm, raised by the external service. The URL is a secret (the check's UUID sits in its path): it is a `SECRET_SETTINGS_FIELDS` member (outside `config_hash`, redacted in the logs), and the adapter's exception carries only the error type and the HTTP status. A failed ping is logged and never changes the exit code. An empty or missing secret builds `NullHeartbeat`, so no request is made. One URL serves all three jobs, so the check's period must cover the longest gap between runs — today the weekly Slow Loop (7 days plus a grace period) while the Fast Loop and Shock Watch crons are paused. To enable it, create a check, add its ping URL as the `HEARTBEAT_URL` repository secret and `scripts/gh-secrets-check.sh` stops reporting it missing.
 
-**Evidence backup (NIEZ-32).** The track record is the main evidence of the project, and the Supabase Free plan has no point-in-time recovery: a lost project or a migration with a `DROP` would erase it. Every Slow Loop run therefore exports the evidence tables — `prediction_logs`, `council_votes` and `model_scorecards` — through `ExportEvidenceUseCase` ([`src/application/use_cases/export_evidence.py`](../src/application/use_cases/export_evidence.py)): a paginated read of an **allowlist** of columns (`EVIDENCE_COLUMNS`), one CSV per table (JSONB as JSON) plus `manifest.json` with the row counts and columns. The allowlist leaves out the embedding vectors, the commitment salt (it must not leak before the reveal; the hash stays), the news text and every other column a later migration adds until it is listed; the positions and subscriber tables are never read, and e-mail addresses inside texts are replaced with `[e-mail usunięty]`. A listed column that the database does not have yet (its migration not applied) is dropped from the read with a `WARNING`, so the copy of the rest still happens. The stale-quote mark `prediction_logs.stale_quote` (migration `055`) is read only with `stale_quote_enabled` on, like the hit-rate reads (NIEZ-50); with the flag off nothing writes it. The archive is encrypted **before it touches the disk**: `AgeEncryptedArchive` ([`src/infrastructure/adapters/age_archive.py`](../src/infrastructure/adapters/age_archive.py)) builds the tar.gz in memory, pipes it to `age --encrypt --recipient <BACKUP_AGE_RECIPIENT>` and writes only output that starts with the age header, as `data/backup/evidence-<ISO year>-W<week>.tar.gz.age` (git-ignored); the run logs its path, sha256 and size. The workflow installs `age` only when the secret is set (an apt failure does not block training) and uploads `data/backup/*.age` — nothing else — as a workflow artifact with 90-day retention. The repository is public, so anyone signed in to GitHub can download the artifact, which is why only the ciphertext is uploaded; without `BACKUP_AGE_RECIPIENT`, or with a value that is not an age public key (the `.env.example` placeholder), the step is skipped with a `WARNING` and nothing is written or uploaded — there is no unencrypted fallback. To enable it, run `age-keygen -o backup-key.txt` on your machine, keep that file outside the repository, and add the `public key: age1…` line's key as the `BACKUP_AGE_RECIPIENT` repository secret. To restore it, follow [Restoring the evidence backup](#restoring-the-evidence-backup-niez-48). Zero paid calls; a failed export is logged and never changes the training exit code.
+**Evidence backup (NIEZ-32).** The track record is the main evidence of the project, and the Supabase Free plan has no point-in-time recovery: a lost project or a migration with a `DROP` would erase it. Every Slow Loop run therefore exports the evidence tables — every "Model output" relation of [`data-and-access.md`](data-and-access.md#relations): `prediction_logs`, `council_votes`, `model_scorecards`, the paper ledger `paper_trades` (with `seq`, `prev_hash` and `row_hash`, so the restored chain re-verifies), `reference_predictions`, `shadow_predictions` and `regime_history`; the digest index `digests` is left out with its reason in `EVIDENCE_EXCLUDED` — through `ExportEvidenceUseCase` ([`src/application/use_cases/export_evidence.py`](../src/application/use_cases/export_evidence.py)): a paginated read of an **allowlist** of columns (`EVIDENCE_COLUMNS`), one CSV per table (JSONB as JSON) plus `manifest.json` with the row counts and columns. The allowlist leaves out the embedding vectors, the commitment salt (it must not leak before the reveal; the hash stays), the news text and every other column a later migration adds until it is listed; the positions and subscriber tables are never read, and e-mail addresses inside texts are replaced with `[e-mail usunięty]`. A listed column that the database does not have yet (its migration not applied) is dropped from the read with a `WARNING`, so the copy of the rest still happens. The stale-quote mark `prediction_logs.stale_quote` (migration `055`) is read only with `stale_quote_enabled` on, like the hit-rate reads (NIEZ-50); with the flag off nothing writes it. The archive is encrypted **before it touches the disk**: `AgeEncryptedArchive` ([`src/infrastructure/adapters/age_archive.py`](../src/infrastructure/adapters/age_archive.py)) builds the tar.gz in memory, pipes it to `age --encrypt --recipient <BACKUP_AGE_RECIPIENT>` and writes only output that starts with the age header, as `data/backup/evidence-<ISO year>-W<week>.tar.gz.age` (git-ignored); the run logs its path, sha256 and size. The workflow installs `age` only when the secret is set (an apt failure does not block training) and uploads `data/backup/*.age` — nothing else — as a workflow artifact with 90-day retention. The repository is public, so anyone signed in to GitHub can download the artifact, which is why only the ciphertext is uploaded; without `BACKUP_AGE_RECIPIENT`, or with a value that is not an age public key (the `.env.example` placeholder), the step is skipped with a `WARNING` and nothing is written or uploaded — there is no unencrypted fallback. To enable it, run `age-keygen -o backup-key.txt` on your machine, keep that file outside the repository, and add the `public key: age1…` line's key as the `BACKUP_AGE_RECIPIENT` repository secret. To restore it, follow [Restoring the evidence backup](#restoring-the-evidence-backup-niez-48). Zero paid calls; a failed export is logged and never changes the training exit code.
 
 **Run summary (NIEZ-22).** Fast Loop, Slow Loop and Shock Watch append a short markdown summary to the run page in the Actions UI (the file named by `GITHUB_STEP_SUMMARY`), so the outcome is visible even when the email did not go out. The repository is public and so is the run page, which is why the summary carries **aggregates only** — the same invariant as the public scorecard: no watchlist symbol, email address, error text, reasoning, price, amount or position. The Fast Loop lists the duration, the number of symbols per status and per skip reason, the failures per exception class (the class name, never the message), the paid calls per source, the cycle cost (from tokens, an estimate, or both) or `n/a` on a stub run, the quota alerts per severity, whether the report email was delivered, not delivered or not configured, and the HTTP requests per host (NIEZ-24): requests, `2xx`, `4xx`, `429`, `5xx` and urllib3 retries for every host the `requests`-based adapters called (Finnhub, Alpha Vantage, SEC, CoinGecko, NBP, FRED, Reddit, Resend, Telegram, Slack, the heartbeat). The counter is a response hook that `build_session()` in [`src/infrastructure/adapters/_http.py`](../src/infrastructure/adapters/_http.py) puts on every session, so it covers all adapters without changes in their code; `main_agent` installs one `HttpCallMeter` ([`src/application/http_metering.py`](../src/application/http_metering.py)) for the whole run with `metered_http` and binds it to the cycle's `CycleTelemetry`. It keys by host only — never the path or the query string, which carry API keys — and the same numbers go to one `INFO` line at the end of the run. SDKs on httpx (OpenAI, Anthropic, supabase-py) do not pass through it; the LLM side is the `llm_calls` cost ledger. Shock Watch writes how many references it checked, how many were stale and how many alerts it sent; the Slow Loop writes the per-symbol evaluation statuses as counts, the pooled model's status and sample count, and whether the feature store refresh failed. The renderers are pure functions in [`src/application/report_ops.py`](../src/application/report_ops.py); only the entry points write the file, and only when the variable is set, so a local run writes nothing. A failed render or write is logged and never changes the exit code.
 
@@ -457,35 +457,59 @@ Beyond that list expect the runner's own infrastructure (the Actions cache and a
 The weekly evidence backup goes back into a fresh Supabase project in five steps. The restore
 drill `TestEvidenceRestoreDrill` in `tests/infrastructure/test_migrations.py` (container test)
 builds an export with `ExportEvidenceUseCase`, applies every migration to an empty database,
-and runs the load order and the SQL block of this section as written; it also checks that a
-settlement exported with `stale_quote = true` stays out of the rebuilt `ml_feature_store`.
+and runs the load order, the ledger session and the SQL block of this section as written; it
+also checks that a settlement exported with `stale_quote = true` stays out of the rebuilt
+`ml_feature_store`, that the restored paper ledger re-verifies from the genesis hash
+(`0` × 64) with the domain hash of `src/domain/paper_ledger.py`, that a new ledger row appended
+after the restore takes the next `seq` and chains to the restored head, and that round-2
+council votes restore beside round 1.
 
 1. Download the `evidence-backup-<run id>` artifact of a Slow Loop run and decrypt it with the
    private key: `age --decrypt -i backup-key.txt evidence-2026-W43.tar.gz.age | tar xz`. You get
-   `prediction_logs.csv`, `council_votes.csv`, `model_scorecards.csv` and `manifest.json`.
+   one CSV per exported table — `prediction_logs`, `council_votes`, `model_scorecards`,
+   `paper_trades`, `reference_predictions`, `shadow_predictions` and `regime_history` — and
+   `manifest.json`.
 2. Create the new Supabase project, put its session pooler string into `SUPABASE_DB_URL` (the
    repository secret and your shell), and apply every migration to the empty schema: the
    **🗄️ DB Migrate** workflow, or `supabase db push --db-url "$SUPABASE_DB_URL"`.
-3. Load the files in this order, because `council_votes` references `prediction_logs`. The
-   column list is each file's header line, so a column the export does not carry keeps its
-   default:
+3. Load the files in this order, because `council_votes`, `shadow_predictions` and
+   `paper_trades` reference `prediction_logs`. The column list is each file's header line, so
+   a column the export does not carry keeps its default. The paper ledger goes last, in one
+   `psql` session of its own: its triggers accept a row only on top of the current chain head
+   and only open, so the session switches them off with `session_replication_role = replica`
+   for the `\copy` and back on after it. The file is already ordered by `seq` and carries
+   `seq`, `prev_hash` and `row_hash`, so the chain comes back as it was (the per-table loop
+   runs one `psql` per table, which is why the `SET` cannot live there):
 
 ```bash
-for table in prediction_logs council_votes model_scorecards; do
+for table in prediction_logs council_votes model_scorecards reference_predictions shadow_predictions regime_history; do
   psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
     -c "\copy $table ($(head -1 "$table.csv")) FROM '$table.csv' WITH (FORMAT csv, HEADER true)"
 done
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+  -c "SET session_replication_role = replica" \
+  -c "\copy paper_trades ($(head -1 paper_trades.csv)) FROM 'paper_trades.csv' WITH (FORMAT csv, HEADER true)" \
+  -c "RESET session_replication_role"
 ```
 
 4. Move the id sequences past the restored ids — `COPY` does not advance them, so the next
-   council vote or scorecard would hit a duplicate key — and rebuild the feature store
-   (`psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1`, then paste):
+   council vote, scorecard, reference read, shadow forecast, regime row or ledger entry would
+   hit a duplicate key — and rebuild the feature store (`psql "$SUPABASE_DB_URL" -v
+   ON_ERROR_STOP=1`, then paste):
 
 ```sql
 SELECT setval(pg_get_serial_sequence('council_votes', 'id'), COALESCE(max(id), 0) + 1, false)
 FROM council_votes;
 SELECT setval(pg_get_serial_sequence('model_scorecards', 'id'), COALESCE(max(id), 0) + 1, false)
 FROM model_scorecards;
+SELECT setval(pg_get_serial_sequence('reference_predictions', 'id'), COALESCE(max(id), 0) + 1, false)
+FROM reference_predictions;
+SELECT setval(pg_get_serial_sequence('shadow_predictions', 'id'), COALESCE(max(id), 0) + 1, false)
+FROM shadow_predictions;
+SELECT setval(pg_get_serial_sequence('regime_history', 'id'), COALESCE(max(id), 0) + 1, false)
+FROM regime_history;
+SELECT setval(pg_get_serial_sequence('paper_trades', 'seq'), COALESCE(max(seq), 0) + 1, false)
+FROM paper_trades;
 SELECT refresh_ml_feature_store();
 ```
 
@@ -498,11 +522,15 @@ What does not come back, by design of the export allowlist:
   `attestation-log` branch carries the salt, and the restored `commitment_hash` matches it. An
   open prediction of the lost project can never be revealed — its salt existed only there.
 - **Columns outside `EVIDENCE_COLUMNS`** restore as `NULL` or their default, among them the
-  entry and invalidation prices (`entry_price`, `invalidation_price`); neither changes the
-  training set. The stale-quote mark comes back (NIEZ-50), so step 4 keeps a settlement on a
+  news text, the diagnosis judge's score and the calibration score version, and the Alpha
+  Vantage news features (`news_volume_24h`, `av_relevance_avg`, `high_relevance_count`,
+  `av_llm_agreement`), which the rebuilt feature store then holds as `NULL` for restored
+  rows. The stale-quote mark comes back (NIEZ-50), so step 4 keeps a settlement on a
   stale quote out of the feature store; an export made with `stale_quote_enabled` off has no
   such column, and then the lost project had no marks either.
 - **Embeddings** — the RAG memory starts empty and fills with new predictions.
+- **The digest index** (`digests`) — it indexes the private Storage archive and is rebuilt
+  from it (`EVIDENCE_EXCLUDED`).
 - **Every other table.** Price snapshots are gone, so each symbol's first cycle is a cold start;
   re-import the positions with `main_tools.py import-positions --apply` and re-enter the
   subscribers by hand.

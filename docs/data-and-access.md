@@ -122,6 +122,17 @@ Nothing is deleted automatically: there is no retention job and no TTL in the da
 - `digests` grows by one upserted row per cycle, and the `digests` bucket keeps every archived
   email; the signed links expire after 7 days, the files do not.
 
+**Evidence backup (NIEZ-32).** The weekly Slow Loop export copies every "Model output"
+relation of the table above — `prediction_logs`, `council_votes` (with the council `round`),
+`model_scorecards`, `paper_trades` (with `seq`, `prev_hash` and `row_hash`, so the restored
+ledger re-verifies), `reference_predictions`, `shadow_predictions` and `regime_history` — as an
+allowlist of columns (`EVIDENCE_COLUMNS` in `src/application/use_cases/export_evidence.py`).
+`digests` is the one "Model output" relation left out (`EVIDENCE_EXCLUDED`): it is the index
+of the private Storage archive and is rebuilt from it.
+`tests/application/test_export_evidence.py` fails when a "Model output" row of this table is
+neither exported nor excluded with a reason. The restore runbook is in
+[Running and shipping it](running-locally.md#restoring-the-evidence-backup-niez-48).
+
 ## Rolling out Row Level Security
 
 The order matters: once `038` runs, only a secret key can read or write, and once the BEZ-10

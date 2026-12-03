@@ -2073,11 +2073,12 @@ class SupabaseRepository(RepositoryPort, EvidenceSourcePort, TrainingDataPort):
 
     def read_rows(self, table: str, columns: Sequence[str]) -> list[dict[str, Any]]:
         """NIEZ-32 (`EvidenceSourcePort`): wszystkie wiersze `table`, tylko `columns`,
-        stronami po `id` (`_paginate`). Kolumna bez swojej migracji (42703) wypada
-        z selecta z WARNING-iem — kopia reszty kolumn i tak powstaje."""
+        stronami po pierwszej kolumnie — kluczu tabeli (`id`, w `paper_trades` `seq`,
+        WIA-59; `_paginate`). Kolumna bez swojej migracji (42703) wypada z selecta
+        z WARNING-iem — kopia reszty kolumn i tak powstaje."""
         remaining = list(columns)
         while remaining:
-            query = self._client.table(table).select(", ".join(remaining)).order("id")
+            query = self._client.table(table).select(", ".join(remaining)).order(columns[0])
             try:
                 return _paginate(query)
             except APIError as exc:
