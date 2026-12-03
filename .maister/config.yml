@@ -1,0 +1,73 @@
+# Maister project configuration.
+# html_output — generate the operator dashboard (dashboard.html + dashboard-data.js,
+# auto-opened in your browser) and the HTML companion reports (.html twins of spec,
+# implementation plan, verification, and research/design outputs). Set to false for
+# markdown-only runs. Markdown artifacts, their TL;DR summary blocks, and
+# orchestrator-state.yml are produced regardless. Default: true.
+html_output: true
+
+# mockup_format — how UI mockups are rendered when a workflow generates them
+# (development's ui-mockups node, product-design's sketches and screens nodes, or /maister:mockup-studio).
+# A mockup turn reads it when no format is passed.
+#   html  (default): HTML pages and a version gallery page, written as .html files to open.
+#   ascii          : terminal ASCII mockups via the ascii-mockup-generator agent (no Node/browser needed).
+# Only html or ascii: a written scope is asked for per turn with `format: scope`, never set here.
+# Auto-falls back to ascii when Node.js is unavailable. Default: html.
+mockup_format: html
+
+# subagents — which model and effort maister's subagents run on, per host. These are
+# maister's built-in values; an agent no entry names runs on your session's model.
+# A run freezes this block when it starts, so an edit applies to the next run.
+subagents:
+  tiers:                       # the ladder; a task group's planner tier picks a rung
+    light:    { claude: haiku,  copilot: claude-haiku-5.5, effort: high }
+    standard: { claude: sonnet, copilot: claude-sonnet-5.5 }
+    deep:     { claude: opus,   copilot: claude-opus-5.5, premium: true }  # Copilot bills it 15x
+  agents:
+    Explore: { tier: light }   # the codebase scouts maister starts
+    project-analyzer: { tier: light }
+    # the docs operator and the standards scans: your session's model on Claude Code, standard on Copilot
+    docs-operator: { tier: { claude: inherit, copilot: standard } }
+    standards-scanner: { tier: { claude: inherit, copilot: standard } }
+    task-classifier: { tier: light }
+    test-suite-runner: { tier: light }
+    html-companion-writer: { tier: light }
+    question-reader: { tier: light }
+    # the reviewers: deep on Claude Code, standard on Copilot, which bills its deep model 15x
+    spec-conformance-review: { tier: { claude: deep, copilot: standard } }
+    code-risk-review: { tier: { claude: deep, copilot: standard } }
+    simplicity-review: { tier: { claude: deep, copilot: standard } }
+    spec-auditor: { tier: { claude: deep, copilot: standard } }
+    task-group-implementer:
+      choose: by-plan-tier     # each task group on the cheapest model for its planner tier
+      allowed: [light, standard, deep]
+      unassessed: standard     # a group the plan gives no tier
+      ceiling:                 # a failed group is retried once a rung up, never past this
+        claude: deep
+        copilot: standard      # Copilot bills its deep model 15x
+      # budget: { deep: 3 }    # cap the groups a run sends to a rung: a fourth deep group asks first
+  workflows:                   # the verification fix loops' fixes run on your session's model
+    development: { nodes: { verification: { agents: { task-group-implementer: { model: inherit } } } } }
+    performance: { nodes: { verification: { agents: { task-group-implementer: { model: inherit } } } } }
+    migration: { nodes: { issue-resolution: { agents: { task-group-implementer: { model: inherit } } } } }
+    # research:                # entries for one workflow only
+    #   agents: { information-gatherer: { preset: scout } }
+  # presets:                   # named model + effort pairs to pin an agent to
+  #   scout: { claude: haiku, copilot: gpt-6-luna, effort: low }
+  # default: { tier: standard }  # every agent no entry names, here or in maister's own table
+# Copilot cells are model ids as /model lists them; Claude cells are haiku, sonnet, opus or fable;
+# inherit, in a cell or as an entry's model, is your session's model.
+# effort is low, medium, high, xhigh or max; inherit sends none. An entry's own effort beats its rung's.
+
+# project — what this project is, so the reviewers check what applies to it: no health
+# endpoint or rate limits for a CLI, no down-migrations without a data store. Every field
+# is optional, and one left out rules no check out. Filled in by init from its project
+# analysis; correct any line. A run freezes it when it starts.
+project:
+  kind: data-pipeline  # web-app | service | daemon | cli | library | plugin | desktop | mobile | data-pipeline | infra
+  runtime: "python 3.14"  # the language and its version, e.g. "node 20"
+  # deploy:  # none | local | container | kubernetes | serverless | package-registry | app-store
+  # exposure:  # local | internal | public
+  data: [postgres, object-storage, files]  # the stores it writes, e.g. [postgres, files]; [] for none
+  scale: single-user  # single-user | team | multi-tenant
+  ui: none  # none | web | tui | native
