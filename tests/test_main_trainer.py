@@ -9,12 +9,13 @@ from unittest.mock import MagicMock
 import pytest
 
 import main_trainer
-from src.application.ports import RepositoryPort
+from src.application.ports import HeartbeatPort, RepositoryPort
 from src.application.quota_monitor import QuotaMonitor
 from src.config import Settings
 from src.domain.finops import LedgerCost
 from src.domain.quota import QuotaSeverity
 from src.domain.weekly_recap import summarize_weekly_cost
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from tests.entrypoint_support import UNDELIVERED_ANNOTATION, build_quota_alert, build_usage
 
 
@@ -479,6 +480,57 @@ class TestWeeklyRecapWiring:
         assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
         alerts = [c.args[0] for c in repository.save_quota_alert.call_args_list]
         assert [a.severity for a in alerts if "nie dotarł" in a.message] == [QuotaSeverity.CRITICAL]
+
+    def test_undelivered_recap_pings_heartbeat_failure(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-19: heartbeat mówi, czy właściciel dostał raport; exit code zostaje 0.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "recap_ready")
+        notifier.send_report.side_effect = RuntimeError("Resend 403")
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        heartbeat.ping.assert_called_once_with(ok=False)
+
+    def test_recap_with_mail_on_and_no_channel_is_flagged_undelivered(
+        self,
+        settings: Settings,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: `NullNotifier` przy `notifications_enabled=true` to brak sekretów, nie cisza.
+        settings.weekly_recap_enabled = True
+        settings.notifications_enabled = True
+        settings.symbols = ["AAPL"]
+        self._trainer(settings, mocker, "recap_ready")
+        mocker.patch("main_trainer.build_notifier", return_value=NullNotifier())
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        heartbeat.ping.assert_called_once_with(ok=False)
+
+    def test_recap_with_mail_off_and_no_channel_pings_success(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        settings.weekly_recap_enabled = True
+        settings.notifications_enabled = False
+        settings.symbols = ["AAPL"]
+        self._trainer(settings, mocker, "recap_ready")
+        mocker.patch("main_trainer.build_notifier", return_value=NullNotifier())
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        heartbeat.ping.assert_called_once_with(ok=True)
 
     def test_recap_without_a_failure_leaves_no_annotation(
         self,

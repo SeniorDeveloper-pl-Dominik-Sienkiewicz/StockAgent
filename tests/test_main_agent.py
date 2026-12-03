@@ -6590,6 +6590,41 @@ class TestUndeliveredReportSignal:
         assert "::error" not in capsys.readouterr().out
         repository.save_quota_alert.assert_not_called()
 
+    def test_enabled_mail_without_secrets_is_flagged_undelivered(
+        self,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: mail włączony w config.toml, ale bez sekretów Resend → `NullNotifier`;
+        # raport nie wyszedł, więc to niedostarczenie, nie „nic nie miało wyjść”.
+        settings = build_settings(
+            notifications_enabled=True,
+            resend_api_key=None,
+            messenger_digest_enabled=False,
+            attestation_enabled=False,
+            cycle_diff_enabled=False,
+        )
+        repository = MagicMock(spec=RepositoryPort)
+        mocker.patch("main_agent.build_repository", return_value=repository)
+        fake_uc = MagicMock()
+        fake_uc.run.return_value = {"status": "saved", "delta": Decimal("0.05")}
+        fake_uc.telemetry.snapshot.return_value.paid_calls = {}
+        mocker.patch("main_agent.build_use_case", return_value=fake_uc)
+        mocker.patch(f"{ASSEMBLY}.fetch_report_context", return_value=(None, [], [], [], []))
+        mocker.patch(f"{ASSEMBLY}.build_track_record", return_value=(None, None, None))
+        mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
+        mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
+        mocker.patch("main_agent._build_user_portfolio", return_value=None)
+        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch("main_agent._publish_public_scorecard")
+
+        assert main_agent.main(settings) == 0
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        (alert,) = [c.args[0] for c in repository.save_quota_alert.call_args_list]
+        assert alert.source == "Raport"
+
     def test_alert_persistence_failure_never_changes_the_exit_code(
         self,
         settings: Settings,

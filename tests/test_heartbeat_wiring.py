@@ -8,6 +8,7 @@ dalej (job w Actions i tak pada), a błąd samego pingu tylko loguje. Brak
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
@@ -20,6 +21,8 @@ from src.application.ports import HeartbeatPort
 from src.config import Settings
 from src.infrastructure.adapters.http_heartbeat import HttpHeartbeat, NullHeartbeat
 from tests.settings_kwargs import NO_ENV_FILE
+
+ASSEMBLY = "src.application.use_cases.assemble_report"
 
 
 @pytest.fixture
@@ -128,6 +131,48 @@ class TestFastLoopHeartbeat:
             assert main_agent.main(settings) == 0
 
         assert "heartbeat" in caplog.text.lower()
+
+
+class TestDeliveryAwareHeartbeat:
+    """D-19: heartbeat mówi, czy właściciel dostał raport — niedostarczony raport
+    pinguje porażkę, a exit code zostaje 0 (NIEZ-12, NIEZ-38)."""
+
+    def test_an_undelivered_report_pings_failure_while_exit_stays_zero(
+        self, settings: Settings, mock_external_clients: None, mocker: Any, heartbeat: MagicMock
+    ) -> None:
+        settings.messenger_digest_enabled = False
+        settings.attestation_enabled = False
+        settings.cycle_diff_enabled = False
+        fake_uc = MagicMock()
+        fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
+        mocker.patch("main_agent.build_use_case", return_value=fake_uc)
+        notifier = MagicMock()
+        notifier.send_report.side_effect = RuntimeError("Resend 503")
+        mocker.patch("main_agent.build_notifier", return_value=notifier)
+        mocker.patch(f"{ASSEMBLY}.fetch_report_context", return_value=(None, [], [], [], []))
+        mocker.patch(f"{ASSEMBLY}.build_track_record", return_value=(None, None, None))
+        mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
+        mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
+        mocker.patch("main_agent._build_user_portfolio", return_value=None)
+        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch("main_agent._publish_public_scorecard")
+
+        assert main_agent.main(settings) == 0
+
+        notifier.send_report.assert_called_once()
+        heartbeat.ping.assert_called_once_with(ok=False)
+
+    def test_a_run_ending_before_delivery_pings_success(
+        self, settings: Settings, heartbeat: MagicMock
+    ) -> None:
+        # FIN-34: sobota bez krypto — przebieg kończy się przed fazą wysyłki.
+        settings.nyse_closure_skip_enabled = True
+        settings.crypto_symbols = []
+        saturday = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
+
+        assert main_agent.main(settings, clock=lambda: saturday) == 0
+
+        heartbeat.ping.assert_called_once_with(ok=True)
 
 
 class TestSlowLoopHeartbeat:

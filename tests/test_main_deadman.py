@@ -3,6 +3,7 @@ gdy job, który powinien chodzić, zamilkł. Brak maila nie może wyglądać jak
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 import main_deadman
 from src.application.ports import RepositoryPort
 from src.config import Settings
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from tests.settings_kwargs import NO_ENV_FILE
 
 
@@ -194,3 +196,34 @@ def test_main_builds_settings_via_from_env(settings: Settings, mocker: Any) -> N
     main_deadman.main(now=datetime.now(UTC))
 
     settings_cls.from_env.assert_called_once_with()
+
+
+# D-19: `NullNotifier` przy `notifications_enabled=true` (brak sekretów Resend) nie może
+# udawać wysłanego alertu — exit 1 włącza alert porażki workflowu.
+
+
+def test_overdue_job_with_notifications_on_and_no_channel_exits_one(
+    settings: Settings, mocker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch("main_agent.build_repository", return_value=_repo(None))
+    mocker.patch("main_agent.build_notifier", return_value=NullNotifier())
+    settings.notifications_enabled = True
+
+    with caplog.at_level(logging.WARNING, logger="main_deadman"):
+        assert main_deadman.main(settings, now=datetime.now(UTC)) == 1
+
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    assert "wysłano alert" not in caplog.text
+
+
+def test_overdue_job_with_notifications_off_and_no_channel_exits_zero(
+    settings: Settings, mocker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch("main_agent.build_repository", return_value=_repo(None))
+    mocker.patch("main_agent.build_notifier", return_value=NullNotifier())
+    settings.notifications_enabled = False
+
+    with caplog.at_level(logging.INFO, logger="main_deadman"):
+        assert main_deadman.main(settings, now=datetime.now(UTC)) == 0
+
+    assert "wysłano alert" not in caplog.text
