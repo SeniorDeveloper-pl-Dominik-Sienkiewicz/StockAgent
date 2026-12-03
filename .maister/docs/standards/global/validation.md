@@ -11,3 +11,6 @@ Put a business rule (a sufficient balance, a valid date range) where every entry
 
 ### Server-Side Always
 When the project owns both a client and its server, the server checks every input itself; checks in the browser or app only give early feedback and mirror the server's.
+
+### Fence Untrusted Text, Escape What the Email Shows
+Third-party text (news, earlier-cycle RAG analogues, Slow Loop inputs) enters a prompt only through `fence_untrusted`, and an LLM answer is parsed against the prompt's schema with defaults and data-quality flags rather than trusted as is. Every field from a provider, the LLM or an error message is HTML-escaped in the email, and a link renders only when it is http or https with a host (`safe_http_url`). Example: `src/application/_prompt_safety.py`.

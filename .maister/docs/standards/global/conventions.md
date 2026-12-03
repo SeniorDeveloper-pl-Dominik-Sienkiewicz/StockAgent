@@ -11,3 +11,6 @@ Add a package only when the standard library and the project's existing dependen
 
 ### Generated Files
 Change a generated file through its source and its generator (a lock file through the package manager, code through its schema, build output through the build), never by hand.
+
+### Public Outputs Carry Aggregates Only
+The GitHub Actions run summary and the public scorecard carry aggregates only: no watchlist symbol, e-mail address, error text, price, amount or position. Anything per symbol or per person stays in the owner's private email. Example: `src/application/report_ops.py`.

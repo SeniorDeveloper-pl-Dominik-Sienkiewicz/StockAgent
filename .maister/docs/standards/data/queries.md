@@ -11,3 +11,6 @@ Writes that must succeed or fail together run in one transaction, and calls to o
 
 ### Query Timeouts
 A new database connection or pool in a long-running process sets a statement timeout, unless the project sets one on the database or role: the default is none (PostgreSQL `statement_timeout` is 0), so a runaway query holds its connection until it ends.
+
+### Paginate Unbounded Reads
+Every read of an unbounded set is paginated, because PostgREST silently caps a response at about 1000 rows, and each page sends its own offset and limit under the same filters and order.

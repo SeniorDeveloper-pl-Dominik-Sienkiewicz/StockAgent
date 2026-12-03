@@ -1,7 +1,7 @@
 ## Minimal Implementation
 
 ### Build What You Need
-Write only code the task uses now: no interface, factory or adapter with a single implementation, no option or parameter nobody passes, no empty method or placeholder kept "for later". Generalise when a second real use arrives.
+Write only code the task uses now: no factory, option or parameter nobody passes, no empty method or placeholder kept "for later". Generalise when a second real use arrives. The one exception is the hexagonal boundary: every outside dependency is a port in `src/application/ports.py` with an adapter in `src/infrastructure/`, even while it has a single implementation, because the application never knows a concrete adapter (`AGENTS.md`, "Architektura — Hexagonal + DDD").
 
 ### Change Only What the Task Needs
 Change what the task needs and nothing around it: no renames, reformatting, refactors or "improvements" to neighbouring code, and no tests, docs or files the task did not call for. When something nearby looks wrong, mention it in the summary instead of changing it.
