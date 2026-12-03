@@ -818,6 +818,32 @@ class TestReflectMistakeDiagnosisGatedByVolatility:
         assert kwargs["insight"] == "Zignorowałem szerszy kontekst makro."
         assert "Zignorowałem szerszy kontekst makro." in final["reflection_context"]
 
+    def test_reflect_diagnosis_respects_cycle_cap(
+        self,
+        market_port: Mock,
+        repository_port: Mock,
+        llm_port: Mock,
+        graph_ports: GraphPorts,
+    ) -> None:
+        # D-20 (FIN-12): sufit płatnych wywołań cyklu obejmuje też diagnozę błędu —
+        # po wyczerpaniu sufitu reflect zapisuje placeholder do spłaty (WIA-53).
+        from src.domain.prediction import DIAGNOSIS_CAPPED_INSIGHT
+
+        telemetry = CycleTelemetry()
+        telemetry.record_paid_call("llm")
+        workflow = create_agent_graph(
+            make_deps(**graph_ports, paid_call_cap=1, telemetry=telemetry)
+        )
+        market_port.get_current_price.return_value = Money(Decimal("90.0"))
+        repository_port.get_unverified_prediction.return_value = self._wrong_prediction()
+
+        workflow.compile().invoke(_initial_state("100.0"))
+
+        llm_port.analyze_mistake.assert_not_called()
+        kwargs = repository_port.update_prediction_accuracy.call_args.kwargs
+        assert kwargs["insight"] == DIAGNOSIS_CAPPED_INSIGHT
+        assert kwargs["correction_category"] is None
+
     def test_crypto_uses_crypto_threshold_for_diagnosis_gate(
         self,
         market_port: Mock,
@@ -2516,6 +2542,38 @@ class TestEmbeddingPersistence:
         assert final["status"] == "saved"
         saved_record = repository_port.save_prediction.call_args.args[0]
         assert "embedding" not in saved_record
+
+    def test_embedding_failure_is_attempted_once_per_symbol(
+        self,
+        market_port: Mock,
+        sentiment_port: Mock,
+        news_port: Mock,
+        repository_port: Mock,
+        ml_port: Mock,
+        llm_port: Mock,
+        graph_ports: GraphPorts,
+    ) -> None:
+        # FIN-01: embedding jest płatny — padnięty w predict nie jest ponawiany
+        # w save tego samego symbolu; predykcja idzie do bazy bez wektora.
+        from src.application.errors import ProviderUnavailable
+
+        embedding_port = Mock(spec=EmbeddingPort)
+        embedding_port.embed.side_effect = ProviderUnavailable("OpenAI down")
+        workflow = create_agent_graph(make_deps(**graph_ports, embedding_port=embedding_port))
+        market_port.get_current_price.return_value = Money(Decimal("90.0"))
+        _setup_full_analysis_mocks(
+            sentiment_port,
+            news_port,
+            repository_port,
+            ml_port,
+            llm_port,
+        )
+
+        final = workflow.compile().invoke(_initial_state("100.0"))
+
+        assert final["status"] == "saved"
+        assert embedding_port.embed.call_count == 1
+        assert "embedding" not in repository_port.save_prediction.call_args.args[0]
 
 
 # ---------------------------------------------------------------------------

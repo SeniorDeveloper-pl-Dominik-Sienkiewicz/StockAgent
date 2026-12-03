@@ -145,6 +145,45 @@ class TestFailedPersonas:
             self._verdict(failed=-1)
 
 
+class TestConsensusQuorum:
+    """D-20: „silny konsensus” wymaga kworum ⌈N/2⌉ odpowiedzi rady N person —
+    jedna odpowiedź z siedmiu nie jest zgodą rady. Kworum bramkuje tylko werdykt."""
+
+    def _unanimous(self, answered: int, failed: int) -> CouncilVerdict:
+        return CouncilVerdict(
+            final_recommendation="BUY",
+            consensus_strength=1.0,
+            summary="Test.",
+            dissenting_views=(),
+            investor_opinions=tuple(_make_opinion("BUY") for _ in range(answered)),
+            failed_personas=failed,
+        )
+
+    def test_strong_consensus_needs_a_quorum_of_answers(self) -> None:
+        assert self._unanimous(answered=1, failed=6).has_strong_consensus() is False
+        # Granica: ⌈7/2⌉ = 4 — trzy odpowiedzi to za mało, cztery wystarczą.
+        assert self._unanimous(answered=3, failed=4).has_strong_consensus() is False
+        assert self._unanimous(answered=4, failed=3).has_strong_consensus() is True
+
+    def test_quorum_leaves_consensus_strength_unchanged(self) -> None:
+        # Zapisywana i podpisywana siła konsensusu liczy się z oddanych głosów jak
+        # dotąd; brak kworum zmienia tylko werdykt „silny konsensus”.
+        opinions = [_make_opinion("BUY")]
+        recommendation, strength = derive_consensus(opinions)
+        verdict = CouncilVerdict(
+            final_recommendation=recommendation,
+            consensus_strength=strength,
+            summary="Test.",
+            dissenting_views=(),
+            investor_opinions=tuple(opinions),
+            failed_personas=6,
+        )
+
+        assert strength == 1.0
+        assert verdict.has_strong_consensus() is False
+        assert verdict.consensus_strength == 1.0
+
+
 class TestCouncilVerdictBehavior:
     """Metody domenowe — zastępują ad-hoc logikę w grafie/raporcie.
 

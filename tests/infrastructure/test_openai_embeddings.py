@@ -186,6 +186,24 @@ class TestRetryAndQuota:
 
         sleep.assert_called_once_with(5.0)
 
+    def test_exhausted_rate_limit_raises_quota_exhausted(
+        self, mock_openai_class: MagicMock, mocker: Any
+    ) -> None:
+        # ARCH-33: graf łapie taksonomię portów, nie `Exception` — 429 po wyczerpaniu
+        # ponowień wychodzi jako `QuotaExhausted`, wciąż typu SDK.
+        from src.application.errors import QuotaExhausted
+
+        mocker.patch("src.infrastructure.llm.openai_embeddings.time.sleep")
+        client = MagicMock()
+        mock_openai_class.return_value = client
+        client.embeddings.create.side_effect = _rate_limit_error()
+        adapter = OpenAIEmbeddingAdapter(api_key="sk-test", backoff_base=0.01, max_retries=1)
+
+        with pytest.raises(QuotaExhausted) as raised:
+            adapter.embed("some text")
+
+        assert isinstance(raised.value, RateLimitError)
+
 
 class TestContentHashCache:
     """Audyt z czerwca 2026 — cross-cycle cache: ten sam wolnozmienny news_summary (cadence 12h)
