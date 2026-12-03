@@ -450,6 +450,32 @@ starts the adapter. *Gains:* the weekly benchmark cannot go dark unseen, and a s
 
 **Guards** [`tests/test_reference_signal_wiring.py`](../tests/test_reference_signal_wiring.py) `test_every_equity_failing_raises_a_critical_reference_alert` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `test_trainer_hands_its_quota_monitor_to_the_reference_signal` · [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_any_secret_field_in_config_toml_is_refused`
 
+### D-19 · The heartbeat says whether the owner got the report
+
+**Date** 2026-12-03 · **Status** in force, refines NIEZ-13 · **Commits** `2613eb3`, `87e4732`
+
+The external heartbeat (NIEZ-13) pinged `ok` on exit 0, and an undelivered report keeps exit 0
+by the resilience rule (NIEZ-12, NIEZ-38), so a week of reports lost to a Resend outage or to
+missing secrets looked healthy from outside. With `notifications_enabled = true` and no Resend
+secret, `build_notifier` builds a `NullNotifier`, and the Fast Loop read that as "nothing was meant
+to go out": no annotation, no alert, `cycle_runs.report_delivered` empty. The heartbeat now pings
+`ok` only when the run exits 0 and its report was delivered: the loop's run returns a
+`LoopOutcome(exit_code, report_delivered)`, and `run_with_heartbeat` pings `/fail` otherwise while
+returning the exit code unchanged. A report is undelivered when its email failed, or when the
+email is on and no email channel sent it (`report_undelivered`); the Null case with the email on is
+flagged like a failed send (annotation, CRITICAL alert, `report_delivered` false). The Slow Loop's
+weekly recap follows the same rule; a run that ends before delivery and Shock Watch, which has no
+report, ping on the exit code alone. The deadman, which has no heartbeat, exits 1 when the email is
+on and its notifier is a `NullNotifier`, instead of logging that it sent the alert; with the email
+off it logs that no channel is configured and exits 0.
+
+*Costs:* the external check turns red on a mail outage although the predictions ran and were
+saved, and a fork or a fresh setup with the email on but no secrets alarms until the secrets are
+set or the email is switched off. *Gains:* a silent mailbox can no longer pass for a quiet week,
+and every job reports a missing channel the same way.
+
+**Guards** [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `TestDeliveryAwareHeartbeat::test_an_undelivered_report_pings_failure_while_exit_stays_zero`, `TestDeliveryAwareHeartbeat::test_a_run_ending_before_delivery_pings_success` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestUndeliveredReportSignal::test_enabled_mail_without_secrets_is_flagged_undelivered` · [`tests/application/test_report_delivery.py`](../tests/application/test_report_delivery.py) `TestReportUndelivered::test_skipped_email_with_notifications_on_is_undelivered` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestWeeklyRecapWiring::test_undelivered_recap_pings_heartbeat_failure` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_overdue_job_with_notifications_on_and_no_channel_exits_one`
+
 ## Flag rationale
 
 Why each feature flag exists, what it replaced, what it costs and how its design was settled:
