@@ -2519,8 +2519,10 @@ class TestEmbeddingPersistence:
         llm_port: Mock,
         graph_ports: GraphPorts,
     ) -> None:
+        from src.application.errors import ProviderUnavailable
+
         embedding_port = Mock(spec=EmbeddingPort)
-        embedding_port.embed.side_effect = RuntimeError("OpenAI down")
+        embedding_port.embed.side_effect = ProviderUnavailable("OpenAI down")
         workflow = create_agent_graph(
             make_deps(
                 **graph_ports,
@@ -5401,7 +5403,7 @@ class TestPaidCallMeter:
         embedding_port.embed.assert_called_once()
         assert meter["embedding"] == 1
 
-    def test_save_retry_after_failed_rag_embedding_counts_both_requests(
+    def test_failed_rag_embedding_is_metered_once_without_a_save_retry(
         self,
         market_port: Mock,
         sentiment_port: Mock,
@@ -5410,8 +5412,12 @@ class TestPaidCallMeter:
         ml_port: Mock,
         llm_port: Mock,
     ) -> None:
+        # D-20: embedding padnięty w predict nie jest ponawiany w save — jedna próba,
+        # jeden policzony request.
+        from src.application.errors import ProviderUnavailable
+
         embedding_port = Mock(spec=EmbeddingPort)
-        embedding_port.embed.side_effect = [RuntimeError("503"), [0.1] * 8]
+        embedding_port.embed.side_effect = [ProviderUnavailable("503"), [0.1] * 8]
 
         meter = self._embedding_cycle(
             market_port,
@@ -5423,8 +5429,8 @@ class TestPaidCallMeter:
             embedding_port,
         )
 
-        assert embedding_port.embed.call_count == 2
-        assert meter["embedding"] == 2
+        assert embedding_port.embed.call_count == 1
+        assert meter["embedding"] == 1
 
     def test_save_fallback_embedding_is_metered_in_the_no_memory_arm(
         self,

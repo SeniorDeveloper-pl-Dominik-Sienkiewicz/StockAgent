@@ -13,11 +13,18 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from openai import APIConnectionError, InternalServerError, OpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
 from src.application.ports import EmbeddingPort, UsageSink
 from src.application.quota_monitor import QuotaMonitor
 from src.domain.quota import QuotaSeverity
+from src.infrastructure.error_translation import as_port_error, sdk_error_kind
 from src.infrastructure.llm._quota import QuotaEmitter
 from src.infrastructure.llm._retry import RetryPolicy, call_with_retry
 from src.infrastructure.llm._usage import openai_embedding_usage, report_usage
@@ -123,19 +130,24 @@ class OpenAIEmbeddingAdapter(EmbeddingPort):
 
     def _call_with_retry(self, fn: Callable[[], T]) -> T:
         """Retry'uje 429, 5xx i błędy połączenia. Honoruje retry-after — wspólna pętla
-        `call_with_retry` (ARCH-29); błąd końcowy wychodzi jako wyjątek SDK bez zmian.
+        `call_with_retry` (ARCH-29); błąd końcowy wychodzi przetłumaczony na taksonomię
+        portów (ARCH-33, `sdk_error_kind`) i wciąż jako typ SDK — 429 po ponowieniach to
+        `QuotaExhausted`, błąd połączenia `ProviderUnavailable`. Nieprzejściowy status
+        (zły klucz, model) wychodzi od razu jako `PortError`, bez ponowień.
 
         Sygnalizacja kwot:
         - sukces po >=1 retry → WARNING (na granicy TPM)
         - wyczerpanie retry → CRITICAL przed propagacją wyjątku
         """
         policy = RetryPolicy(
-            retryable=(RateLimitError, InternalServerError, APIConnectionError),
+            retryable=(APIStatusError, APIConnectionError),
             max_retries=self._max_retries,
             backoff_base=self._backoff_base,
             logger=logger,
             label="OpenAI embeddings",
+            is_transient=_is_transient,
             reason=_reason,
+            translate=_to_port_error,
         )
         return call_with_retry(
             fn,
@@ -184,6 +196,14 @@ class OpenAIEmbeddingAdapter(EmbeddingPort):
 
     def _quota(self) -> QuotaEmitter:
         return QuotaEmitter(f"OpenAI embeddings ({self._model})", self._quota_monitor, logger)
+
+
+def _is_transient(exc: Exception) -> bool:
+    return isinstance(exc, RateLimitError | InternalServerError | APIConnectionError)
+
+
+def _to_port_error(exc: Exception) -> Exception:
+    return as_port_error(exc, sdk_error_kind(exc))
 
 
 def _reason(exc: Exception) -> str:

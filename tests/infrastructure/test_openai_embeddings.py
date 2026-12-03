@@ -204,6 +204,30 @@ class TestRetryAndQuota:
 
         assert isinstance(raised.value, RateLimitError)
 
+    def test_rejected_key_raises_port_error_without_retry(
+        self, mock_openai_class: MagicMock, mocker: Any
+    ) -> None:
+        # Graf łapie tylko `PortError` — odrzucony klucz musi być przetłumaczony,
+        # inaczej padłby cały symbol zamiast zapisu bez wektora.
+        import httpx2
+        from openai import AuthenticationError
+
+        from src.application.errors import PortError
+
+        sleep = mocker.patch("src.infrastructure.llm.openai_embeddings.time.sleep")
+        client = MagicMock()
+        mock_openai_class.return_value = client
+        request = httpx2.Request("POST", "https://api.openai.com/v1/embeddings")
+        client.embeddings.create.side_effect = AuthenticationError(
+            "bad key", response=httpx2.Response(401, request=request), body=None
+        )
+
+        with pytest.raises(PortError):
+            OpenAIEmbeddingAdapter(api_key="sk-test").embed("some text")
+
+        assert client.embeddings.create.call_count == 1
+        sleep.assert_not_called()
+
 
 class TestContentHashCache:
     """Audyt z czerwca 2026 — cross-cycle cache: ten sam wolnozmienny news_summary (cadence 12h)

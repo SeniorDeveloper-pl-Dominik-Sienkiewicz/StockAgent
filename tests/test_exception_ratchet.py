@@ -25,7 +25,9 @@ ROOT = Path(__file__).parent.parent
 # -4 (fala 2, kontynuacja ARCH-33): adaptery analityków i opcji Finnhub, zapis głosów
 # rady w grafie i odczyt wieku cache fundamentów w trenerze łapią `PortError`.
 # -1: raport nie odczytuje już historii alertów z poprzednich cykli.
-BROAD_HANDLER_BASELINE = 151
+# Zapadka stała na 151 przy zmierzonych 149 — wyrównana do pomiaru (2026-12-03).
+# -2 (D-20): embedding newsów w grafie (predict i save) łapie `PortError`.
+BROAD_HANDLER_BASELINE = 147
 _BROAD_NAMES = frozenset({"Exception", "BaseException"})
 
 

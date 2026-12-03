@@ -157,13 +157,18 @@ class CouncilVerdict:
             (REVISION_COUNCIL_ROUND, self.investor_opinions),
         )
 
-    def has_strong_consensus(self, threshold: float = STRONG_CONSENSUS_THRESHOLD) -> bool:
-        """Czy rada wyraźnie się zgadza (consensus_strength ≥ threshold).
+    def has_quorum(self) -> bool:
+        """D-20: czy odpowiedziała co najmniej połowa wezwanej rady (⌈N/2⌉ z N)."""
+        return 2 * len(self.investor_opinions) >= self.council_size()
 
-        Używane przez raport (czerwona/zielona banda) i potencjalnie przez
-        portfolio sizing (mocniejsza pozycja gdy rada jednogłośna).
+    def has_strong_consensus(self, threshold: float = STRONG_CONSENSUS_THRESHOLD) -> bool:
+        """Czy rada wyraźnie się zgadza: kworum odpowiedzi i consensus_strength ≥ threshold.
+
+        Używane przez raport (odznaka „SILNY KONSENSUS”, lead) i sizing (banda
+        pozycji). D-20: bez kworum ⌈N/2⌉ odpowiedzi werdykt nie jest silny, choć
+        zapisana `consensus_strength` (liczona z oddanych głosów) zostaje bez zmian.
         """
-        return self.consensus_strength >= threshold
+        return self.has_quorum() and self.consensus_strength >= threshold
 
     def is_split_decision(self) -> bool:
         """Czy w radzie są jednocześnie głosy BUY i SELL (pomijając HOLD).

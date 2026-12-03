@@ -82,6 +82,7 @@ def suggest_band(
     portfolio_var: float | None = None,
     drawdown: float | None = None,
     hedge_effective: bool | None = None,
+    quorum_met: bool = True,
 ) -> SizeBand:
     """Mapuje konsensus rady + track record agenta na sugerowaną bandę pozycji.
 
@@ -116,6 +117,9 @@ def suggest_band(
     `DEEP_DRAWDOWN_THRESHOLD` wymusza bandę startową, a `hedge_effective=False`
     zdejmuje stopień. Ryzyko nigdy nie poszerza bandy; wszystkie trzy `None` →
     wynik identyczny jak przed PORT-04.
+
+    D-20: `quorum_met=False` (odpowiedziało mniej niż ⌈N/2⌉ person rady) znaczy brak
+    mocnego konsensusu — banda startowa, jak `CouncilVerdict.has_strong_consensus()`.
     """
     if not (math.isfinite(consensus_strength) and math.isfinite(dissent_ratio)):
         # PORT-12: NaN albo nieskończoność w konsensusie lub dissencie to brak odczytu
@@ -133,7 +137,7 @@ def suggest_band(
     if hit_rate is not None and not 0.0 <= hit_rate <= 1.0:
         hit_rate = None
 
-    strong_consensus = consensus >= STRONG_CONSENSUS_THRESHOLD
+    strong_consensus = quorum_met and consensus >= STRONG_CONSENSUS_THRESHOLD
     low_dissent = dissent <= LOW_DISSENT_THRESHOLD
     good_hit_rate = hit_rate is not None and hit_rate >= GOOD_HIT_RATE_THRESHOLD
 

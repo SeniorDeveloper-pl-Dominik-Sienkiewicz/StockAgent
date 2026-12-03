@@ -107,6 +107,7 @@ from src.domain.paper_ledger import (
 from src.domain.prediction import (
     CORRECT_PREDICTION_INSIGHT,
     DIAGNOSIS_BATCH_PENDING_INSIGHT,
+    DIAGNOSIS_CAPPED_INSIGHT,
     DIAGNOSIS_SKIPPED_INSIGHT,
     STALE_QUOTE_INSIGHT,
     Prediction,
@@ -285,6 +286,9 @@ class AgentState(TypedDict, total=False):
     # Embedding podsumowania newsów — liczony raz w predict_node (RAG retrieval)
     # i reużyty w save_node, żeby nie embedować dwa razy na cykl.
     news_embedding: list[float] | None
+    # FIN-01: embedding newsów padł w predict_node — save_node nie płaci za drugą
+    # próbę tego samego symbolu w tym cyklu i zapisuje predykcję bez wektora.
+    news_embedding_failed: bool
 
     # Q5: precedent receipts — zwięzła lista top-3 analogów RAG użytych w tym
     # cyklu (`{summary, predicted_trend, is_trend_correct}`). Render-only:
@@ -1696,6 +1700,12 @@ def _reflect_node(deps: AgentGraphDeps, state: AgentState) -> AgentState:
         # EXP-17: diagnozę tego błędu zrobi raz w tygodniu Slow Loop, jednym
         # wywołaniem nad wszystkimi pudłami tygodnia — reflect nie płaci za nią.
         insight, category = DIAGNOSIS_BATCH_PENDING_INSIGHT, None
+    elif diagnose_paid and not paid_budget_allows(
+        deps.telemetry.paid_calls_of(PAID_LLM_SOURCES), deps.paid_call_cap
+    ):
+        # D-20 (FIN-12): sufit płatnych wywołań cyklu obejmuje też diagnozę. Ponad
+        # sufitem zapisujemy placeholder, który spłata diagnoz (WIA-53) diagnozuje później.
+        insight, category = DIAGNOSIS_CAPPED_INSIGHT, None
     elif diagnose_paid:
         # Counterfactual dissent-replay (R-26): który dysydent rady trafił ruch,
         # mimo że agent poszedł inaczej? Wzbogaca diagnozę o stłumiony, trafny
@@ -1766,12 +1776,13 @@ def _fetch_news_node(deps: AgentGraphDeps, state: AgentState) -> AgentState:
 
 def _compute_rag_context(
     deps: AgentGraphDeps, state: AgentState, news_summary: str
-) -> tuple[list[float] | None, str, list[dict[str, Any]]]:
+) -> tuple[list[float] | None, str, list[dict[str, Any]], bool]:
     """RAG: embedujemy podsumowanie newsów RAZ (reużyte w save_node) i
     wyszukujemy podobne historyczne sytuacje do wstrzyknięcia w prompt. W pełni
     graceful — błąd embeddingu/retrievalu zwraca puste konteksty.
-    Zwraca ``(news_embedding, similar_context, similar_precedents)``."""
+    Zwraca ``(news_embedding, similar_context, similar_precedents, embedding_failed)``."""
     news_embedding: list[float] | None = None
+    embedding_failed = False
     similar_context = ""
     # Q5: precedent receipts — te same analogi, które trafiają do promptu,
     # reużyte jako audytowalny blok "Na podstawie analogów" w raporcie.
@@ -1782,7 +1793,8 @@ def _compute_rag_context(
         try:
             with usage_scope(source="embedding", node="predict", symbol=state["symbol"]):
                 news_embedding = deps.embedding_port.embed(news_summary)
-        except Exception:
+        except PortError:
+            embedding_failed = True
             logger.exception("Embedding failed for %s — predicting without RAG", state["symbol"])
         if news_embedding:
             # Vector Memory: gdy włączone, retrieval preferuje analogi z tego
@@ -1797,7 +1809,7 @@ def _compute_rag_context(
                 point_in_time=deps.rag_point_in_time_enabled,
                 before=deps.clock() if deps.rag_point_in_time_enabled else None,
             )
-    return news_embedding, similar_context, similar_precedents
+    return news_embedding, similar_context, similar_precedents, embedding_failed
 
 
 def _run_llm_analysis(
@@ -2364,11 +2376,12 @@ def _predict_node(deps: AgentGraphDeps, state: AgentState) -> AgentState:
     memory = _uses_memory(state)
 
     news_embedding: list[float] | None = None
+    embedding_failed = False
     similar_context = ""
     similar_precedents: list[dict[str, Any]] = []
     if memory:
-        news_embedding, similar_context, similar_precedents = _compute_rag_context(
-            deps, state, news_summary
+        news_embedding, similar_context, similar_precedents, embedding_failed = (
+            _compute_rag_context(deps, state, news_summary)
         )
 
     # 1. LLM — analiza jakościowa z cross-validation pre-computed AV sentymentu
@@ -2537,6 +2550,7 @@ def _predict_node(deps: AgentGraphDeps, state: AgentState) -> AgentState:
         "implied_edge": implied_edge,
         # Reużywane w save_node — embedujemy newsy tylko raz na cykl.
         "news_embedding": news_embedding,
+        "news_embedding_failed": embedding_failed,
         # Q5: precedent receipts dla raportu (render-only, brak persystencji).
         "similar_precedents": similar_precedents,
         # Q3: atrybucja cech ML dla raportu (render-only).
@@ -2627,10 +2641,11 @@ def _resolve_news_vector(
 ) -> list[float] | None:
     """Wektor newsów do zapisu w pgvector. predict_node zwykle już go policzył
     (RAG) — reużywamy; fallback: embedujemy tu, jeśli predict go nie dostarczył.
-    Graceful: brak portu / pusty tekst / błąd API → None (zapis bez wektora).
+    Graceful: brak portu / pusty tekst / błąd API → None (zapis bez wektora); embedding
+    padnięty już w predict nie jest ponawiany (jedna płatna próba na symbol w cyklu).
     EXP-03: ramię `no_memory` nie robi zapytania RAG, więc wektor powstaje tutaj —
     predykcja trafia do korpusu analogów jak w status quo, bez dziury po eksperymencie."""
-    if deps.embedding_port is None or not news_summary:
+    if deps.embedding_port is None or not news_summary or state.get("news_embedding_failed"):
         return None
     vector = state.get("news_embedding")
     if vector:
@@ -2640,7 +2655,7 @@ def _resolve_news_vector(
     try:
         with usage_scope(source="embedding", node="save", symbol=state["symbol"]):
             return deps.embedding_port.embed(news_summary)
-    except Exception:
+    except PortError:
         logger.exception("Embedding failed for %s — saving without vector", state["symbol"])
         return None
 
