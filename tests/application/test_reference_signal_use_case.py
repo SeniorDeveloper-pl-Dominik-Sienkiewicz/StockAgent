@@ -147,6 +147,21 @@ def test_per_symbol_failure_does_not_break_the_run() -> None:
     assert summary.failures == 1 and summary.total == 2
 
 
+def test_summary_names_the_failed_symbols() -> None:
+    # D-18: alert per dostawca potrzebuje nazw symboli, które padły, a nie samej liczby.
+    market = Mock(spec=MarketDataPort)
+    market.get_current_price.side_effect = [
+        RuntimeError("401"),
+        Money(Decimal("250")),
+        RuntimeError("401"),
+    ]
+
+    summary = _run(market, _repository(), ["AAPL", "BTC", "MSFT"])
+
+    assert summary.failed_symbols == ("AAPL", "MSFT")
+    assert summary.failures == len(summary.failed_symbols)
+
+
 def test_failed_history_read_stops_the_run_before_any_write() -> None:
     # Bez historii każde wywołanie byłoby abstynencją, a odczyt i tak by się zapisał —
     # tydzień z dziurą zamiast jawnego błędu przebiegu.

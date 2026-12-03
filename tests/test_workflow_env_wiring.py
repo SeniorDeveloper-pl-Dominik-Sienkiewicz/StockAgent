@@ -795,6 +795,35 @@ def test_slow_loop_maps_real_alpha_vantage_secret() -> None:
     assert _slow_loop_trainer_env().get("ALPHA_VANTAGE_API_KEYS") == expected
 
 
+def test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter(
+    monkeypatch: pytest.MonkeyPatch, mocker: Any
+) -> None:
+    """D-18: krok sygnału referencyjnego czyta ceny z Finnhub, więc trener dostaje
+    prawdziwy klucz. Test składa `Settings` z prawdziwego `config.toml` i `env:` kroku
+    trenera (sekret → atrapa testowa, literał zostaje) i patrzy, jaki klucz dostaje adapter."""
+    import main_trainer
+    from src.application.quota_monitor import QuotaMonitor
+    from src.infrastructure.adapters.finnhub_api import FinnhubAdapter
+    from src.infrastructure.adapters.in_memory_repo import InMemoryRepository
+    from tests.entrypoint_support import isolated_settings
+
+    monkeypatch.delenv("STOCKAGENT_DISABLE_TOML", raising=False)
+    monkeypatch.delenv("STOCKAGENT_TOML_FILE", raising=False)
+    for key, value in _slow_loop_trainer_env().items():
+        text = str(value)
+        monkeypatch.setenv(key, f"ci-secret-{key}" if "${{ secrets." in text else text)
+    settings = isolated_settings()
+    assert settings.reference_signal_enabled, "config.toml wyłączył krok sygnału referencyjnego"
+    constructed = mocker.spy(FinnhubAdapter, "__init__")
+    mocker.patch("main_trainer.build_push_channels", return_value=[])
+
+    main_trainer._run_reference_signal(settings, InMemoryRepository(), QuotaMonitor())
+
+    assert constructed.call_count == 1, "krok nie zbudował adaptera Finnhub"
+    keys = [str(call.kwargs.get("api_key", call.args[1:2])) for call in constructed.call_args_list]
+    assert not [key for key in keys if "unused-in-" in key], keys
+
+
 # MAIL-04: funkcje push w Fast Loopie i sekrety kanałów, bez których milczą.
 PUSH_FEATURE_FLAGS = ("messenger_digest_enabled", "realtime_alerts_enabled")
 PUSH_CHANNEL_SECRETS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SLACK_WEBHOOK_URL")

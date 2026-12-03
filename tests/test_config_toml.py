@@ -13,7 +13,7 @@ from typing import Any, get_args
 
 import pytest
 
-from src.config import Settings
+from src.config import SECRET_SETTINGS_FIELDS, Settings
 
 CONFIG_TOML = Path(__file__).parent.parent / "config.toml"
 # Pierwszy cykl Fast Loopa po wznowieniu crona 2026-10-23 (poniedziałek).
@@ -73,15 +73,6 @@ def test_real_config_toml_parses_and_has_expected_invariants() -> None:
     assert not crypto & set(data["symbols_etf"]), "krypto także w symbols_etf"
     assert isinstance(data["symbol_concurrency"], int)
     assert data["symbol_concurrency"] >= 1
-    # Sekrety NIE mogą wyciec do commitowanego pliku.
-    for secret in (
-        "openai_api_key",
-        "anthropic_api_key",
-        "supabase_key",
-        "finnhub_api_key",
-        "digest_to_email",
-    ):
-        assert secret not in data, f"sekret {secret} w config.toml!"
 
 
 def test_throttle_is_set_only_where_the_loop_is_sequential() -> None:
@@ -165,6 +156,47 @@ def test_unknown_toml_key_is_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     with pytest.raises(ValueError, match="weekly_recap_enable"):
         make_settings(**_REQUIRED_SECRETS)
+
+
+# D-18: pola z `SECRET_SETTINGS_FIELDS`, które commitowany `config.toml` trzyma świadomie —
+# wartości niesekretne (nagłówek SEC z adresem kontaktowym, nadawca maila).
+TOML_HELD_SECRET_FIELDS = frozenset({"edgar_user_agent", "digest_from_email"})
+_FORBIDDEN_IN_TOML = sorted(SECRET_SETTINGS_FIELDS - TOML_HELD_SECRET_FIELDS)
+
+
+@pytest.mark.parametrize("field", _FORBIDDEN_IN_TOML)
+def test_any_secret_field_in_config_toml_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str
+) -> None:
+    """Sekret wpisany do commitowanego `config.toml` zatrzymuje start, zamiast
+    po cichu trafić do repozytorium i do logów."""
+    monkeypatch.delenv("STOCKAGENT_DISABLE_TOML", raising=False)
+    toml = tmp_path / "config.toml"
+    value = '["x"]' if field == "alpha_vantage_api_keys" else '"x"'
+    toml.write_text(f"{field} = {value}\n", encoding="utf-8")
+    monkeypatch.setenv("STOCKAGENT_TOML_FILE", str(toml))
+
+    with pytest.raises(ValueError, match=field):
+        make_settings(**_REQUIRED_SECRETS)
+
+
+def test_real_config_toml_holds_only_the_declared_secret_fields() -> None:
+    data = tomllib.loads(CONFIG_TOML.read_text(encoding="utf-8"))
+
+    assert set(data) & SECRET_SETTINGS_FIELDS <= TOML_HELD_SECRET_FIELDS
+
+
+def test_real_config_toml_still_loads_with_the_exempt_secret_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("STOCKAGENT_DISABLE_TOML", raising=False)
+    monkeypatch.delenv("STOCKAGENT_TOML_FILE", raising=False)
+    data = tomllib.loads(CONFIG_TOML.read_text(encoding="utf-8"))
+
+    settings = make_settings(**_REQUIRED_SECRETS)
+
+    assert settings.edgar_user_agent == data["edgar_user_agent"]
+    assert settings.digest_from_email == data["digest_from_email"]
 
 
 def test_unknown_env_variable_is_still_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

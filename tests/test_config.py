@@ -90,6 +90,40 @@ class TestSettings:
         with pytest.raises(ValueError, match="OPENAI_API_KEY"):
             make_settings().require_openai_api_key()
 
+    def test_require_finnhub_api_key_rejects_a_workflow_placeholder(
+        self, env: pytest.MonkeyPatch
+    ) -> None:
+        # D-18: placeholder z workflowu (`unused-in-*`) to nie klucz — adapter z nim
+        # dostaje 401 na każde zapytanie i krok cicho zbiera same porażki.
+        env.setenv("FINNHUB_API_KEY", "unused-in-slow-loop")
+
+        with pytest.raises(ValueError, match="FINNHUB_API_KEY"):
+            make_settings().require_finnhub_api_key()
+
+    @pytest.mark.parametrize(
+        ("variable", "accessor"),
+        [
+            ("OPENAI_API_KEY", "require_openai_api_key"),
+            ("FINNHUB_API_KEY", "require_finnhub_api_key"),
+            ("ALPHA_VANTAGE_API_KEYS", "require_alpha_vantage_api_keys"),
+        ],
+    )
+    def test_no_require_accessor_returns_a_workflow_placeholder(
+        self, env: pytest.MonkeyPatch, variable: str, accessor: str
+    ) -> None:
+        env.setenv(variable, "unused-in-deadman")
+
+        with pytest.raises(ValueError, match="unused-in-"):
+            getattr(make_settings(), accessor)()
+
+    def test_a_placeholder_among_the_alpha_vantage_keys_is_rejected(
+        self, env: pytest.MonkeyPatch
+    ) -> None:
+        env.setenv("ALPHA_VANTAGE_API_KEYS", "av-real,unused-in-bot")
+
+        with pytest.raises(ValueError, match="ALPHA_VANTAGE_API_KEYS"):
+            make_settings().require_alpha_vantage_api_keys()
+
     def test_require_helpers_return_the_configured_keys(self, env: pytest.MonkeyPatch) -> None:
         settings = make_settings()
 

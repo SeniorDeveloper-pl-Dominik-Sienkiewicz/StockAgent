@@ -10,6 +10,7 @@ import pytest
 
 import main_trainer
 from src.application.ports import RepositoryPort
+from src.application.quota_monitor import QuotaMonitor
 from src.config import Settings
 from src.domain.finops import LedgerCost
 from src.domain.quota import QuotaSeverity
@@ -1278,3 +1279,29 @@ class TestSlowLoopEarningsCache:
         main_trainer.main(settings)
 
         refresh.assert_called_once()
+
+
+def test_trainer_hands_its_quota_monitor_to_the_reference_signal(
+    settings: Settings, mock_external_clients: None, mocker: Any
+) -> None:
+    # D-18: alert sygnału referencyjnego ma trafić do `quota_alerts` razem z resztą
+    # alertów przebiegu, więc krok dostaje monitor przebiegu, nie własny.
+    settings.symbols = ["AAPL"]
+    fake_uc = MagicMock()
+    fake_uc.run.return_value = {"status": "skipped"}
+    fake_uc.run_pooled.return_value = {"status": "skipped"}
+    mocker.patch("main_trainer.build_use_case", return_value=fake_uc)
+    repository = MagicMock(spec=RepositoryPort)
+    mocker.patch("main_trainer.SupabaseRepository", return_value=repository)
+    alert = build_quota_alert(source="Sygnał referencyjny")
+
+    def record_on_the_runs_monitor(*args: Any, **_: Any) -> None:
+        for argument in args:
+            if isinstance(argument, QuotaMonitor):
+                argument.record(alert)
+
+    mocker.patch("main_trainer._run_reference_signal", side_effect=record_on_the_runs_monitor)
+
+    main_trainer.main(settings)
+
+    repository.save_quota_alert.assert_any_call(alert)
