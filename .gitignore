@@ -233,3 +233,6 @@ supabase/.branches/
 
 # Local project concepts
 /docs/concepts/
+
+# Lokalne przebiegi maister (plany, raporty, stan workflow)
+/.maister/tasks/
