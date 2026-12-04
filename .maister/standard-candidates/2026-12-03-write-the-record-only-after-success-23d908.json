@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-03-write-the-record-only-after-success-23d908",
+  "label": "Write the record only after success",
+  "line": "A port call whose result decides a later write returns an explicit status, and the caller writes its record (a sent-stamp, an offset, a reveal mark) only when that status is success — why: a record written after a failed send marks the effect as done, so a rerun skips it and the alert or publication is lost for good; where: alert stamps in main_watch, bot offsets, attestation reveals, notification channels; shown by: group 9's fix",
+  "action": "extend",
+  "extends": ".maister/docs/standards/jobs/reruns.md — Safe to Run Twice",
+  "destination": ".maister/docs/standards/jobs/reruns.md",
+  "guards": "data-loss",
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-03-wdrozenie-rekomendacji-audytu","date":"2026-12-03","evidence":"group 9"}
+  ]
+}

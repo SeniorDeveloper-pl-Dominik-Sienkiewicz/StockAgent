@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-03-copy-turns-empty-cells-into-null-36f270",
+  "label": "COPY turns empty cells into NULL",
+  "line": "A CSV loaded with COPY turns an empty cell into NULL, never into the column's default, so an export writes the real value of every NOT NULL DEFAULT column — why: a restore from such an export fails on NOT NULL, or loses the rows, exactly when a backup is needed; where: every export, backup and restore path for Supabase tables (the evidence-restore runbook and its drill, any table dump tool); shown by: group 3's restore fix",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/data/queries.md",
+  "guards": "data-loss",
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-03-wdrozenie-rekomendacji-audytu","date":"2026-12-03","evidence":"group 3"}
+  ]
+}

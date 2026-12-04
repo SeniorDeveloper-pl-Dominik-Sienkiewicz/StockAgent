@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-03-keyed-reads-split-from-keyless-writes-fab438",
+  "label": "Keyed reads split from keyless writes",
+  "line": "A job that holds a write scope (contents, pages, id-token) never runs project code while an API key is in its environment; split it into a keyed job that only reads and a keyless job that writes — why: project code running with both a key and a write token can leak the key into a commit, a Pages artifact or a signed attestation, or a dependency can misuse the token; where: every workflow under .github/workflows that publishes, pushes or signs (scorecard and status pages, attestation log, Rekor signing); shown by: this run's workflow split for the publishing job",
+  "action": "extend",
+  "extends": ".maister/docs/standards/infra/github-actions.md — Least Privilege and Hard Limits",
+  "destination": ".maister/docs/standards/infra/github-actions.md",
+  "guards": "security",
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-03-wdrozenie-rekomendacji-audytu","date":"2026-12-03","evidence":"group 5"}
+  ]
+}

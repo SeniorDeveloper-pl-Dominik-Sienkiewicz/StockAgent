@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-03-guard-tests-derive-their-set-from-the-04070c",
+  "label": "Guard tests derive their set from the source",
+  "line": "A guard test takes the set it checks from the source itself (parse the workflow files, read the Settings fields) rather than a hand-kept list, and when it selects by a name pattern, it names each exclusion and the reason for it in the test — why: a hand-kept list or an unexplained pattern silently misses each new workflow or flag, so the guard passes while it checks less than it claims; where: workflow-policy and failure-alert tests, flag and feature-requirement wiring tests, the docs-consistency guards; shown by: group 7's guard built over workflow configuration, and group 10's flag count by name pattern",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/testing/test-writing.md",
+  "guards": null,
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-03-wdrozenie-rekomendacji-audytu","date":"2026-12-03","evidence":"group 7, group 10"}
+  ]
+}
