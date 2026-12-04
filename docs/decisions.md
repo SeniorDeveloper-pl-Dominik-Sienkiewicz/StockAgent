@@ -437,7 +437,9 @@ symbol routed to one provider failed, not when all symbols failed: Finnhub carri
 and CoinGecko the coins, so a dead stock key is not hidden by two healthy coins. It prints
 `::error title=StockAgent::Sygnał referencyjny: padły wszystkie symbole dostawcy <provider>` and
 records one `CRITICAL` alert with the source `Sygnał referencyjny` in the run's quota monitor, so
-the mail banner, `quota_alerts` and the push channel carry it; a failure of the whole step alerts
+`quota_alerts`, the push channel and the Slow Loop mail carry it: every `CRITICAL` of the run opens
+the weekly recap or cost mail as a banner, and a week with neither mail gets a short alarm mail
+(`🚨 Alarm Slow Loopa StockAgenta`) instead, so an owner without Telegram or Slack still sees it; a failure of the whole step alerts
 every provider that has symbols. The exit code stays as it was, in line with the resilience rule
 that one failed source does not fail the run. The same change makes `config.toml` refuse any field
 of `SECRET_SETTINGS_FIELDS` except `edgar_user_agent` and `digest_from_email`, which it holds as
@@ -448,7 +450,7 @@ a message each week; a workflow that needs a real key must map it, since a place
 starts the adapter. *Gains:* the weekly benchmark cannot go dark unseen, and a secret pasted into
 `config.toml` stops the start instead of entering the repository.
 
-**Guards** [`tests/test_reference_signal_wiring.py`](../tests/test_reference_signal_wiring.py) `test_every_equity_failing_raises_a_critical_reference_alert` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `test_trainer_hands_its_quota_monitor_to_the_reference_signal` · [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_any_secret_field_in_config_toml_is_refused`
+**Guards** [`tests/test_reference_signal_wiring.py`](../tests/test_reference_signal_wiring.py) `test_every_equity_failing_raises_a_critical_reference_alert` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `test_trainer_hands_its_quota_monitor_to_the_reference_signal`, `TestWeeklyRecapWiring::test_critical_alert_mail_goes_out_when_the_week_has_no_mail` · [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_any_secret_field_in_config_toml_is_refused`
 
 ### D-19 · The heartbeat says whether the owner got the report
 

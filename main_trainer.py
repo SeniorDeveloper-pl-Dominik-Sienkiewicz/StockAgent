@@ -48,6 +48,10 @@ from src.application.report_ops import (
     render_direction_variant_markdown,
     render_trainer_summary_markdown,
 )
+from src.application.report_quota_banner import (
+    render_quota_banner_html,
+    render_quota_banner_text,
+)
 from src.application.report_snapshot_training import render_snapshot_models_markdown
 from src.application.report_weekly_recap import (
     render_weekly_cost_html,
@@ -429,8 +433,8 @@ SHARED_MODEL_ALERT_SOURCE = "Model"
 def _alert_failed_shared_model(
     settings: Settings, quota_monitor: QuotaMonitor, now: datetime
 ) -> None:
-    """D-19: padnięty model wspólny to CRITICAL w `quota_alerts` (banner maila) i push od
-    razu — wagi zostają z poprzedniego tygodnia, a exit code dalej 0 (NIEZ-38)."""
+    """D-19: padnięty model wspólny to CRITICAL w `quota_alerts`, na górze maila Slow Loopa
+    (D-18) i push od razu — wagi zostają z poprzedniego tygodnia, a exit code dalej 0 (NIEZ-38)."""
     alert = QuotaAlert(
         source=SHARED_MODEL_ALERT_SOURCE,
         severity=QuotaSeverity.CRITICAL,
@@ -678,8 +682,8 @@ def _alert_failed_reference_providers(
     settings: Settings, quota_monitor: QuotaMonitor, providers: tuple[str, ...], now: datetime
 ) -> None:
     """D-18: dostawca bez ani jednej ceny to awaria klucza albo usługi, nie szum
-    pojedynczego symbolu — adnotacja `::error` i CRITICAL w `quota_alerts` (banner
-    maila, push), exit code treningu bez zmian. Nazwa dostawcy, nigdy symbol."""
+    pojedynczego symbolu — adnotacja `::error` i CRITICAL w `quota_alerts` (góra maila
+    Slow Loopa, push), exit code treningu bez zmian. Nazwa dostawcy, nigdy symbol."""
     alerts: list[QuotaAlert] = []
     for provider in providers:
         message = f"Sygnał referencyjny: padły wszystkie symbole dostawcy {provider}"
@@ -764,7 +768,7 @@ def _run_output_drift(
     read_rows: RowsReader | None = None,
 ) -> None:
     """NIEZ-19: tydzień do tygodnia — udział klas, średnia pewność i bias wyjść LLM.
-    Skok to WARNING w `quota_monitor` (banner maila po zapisie alertów). Zero
+    Skok to WARNING w `quota_alerts` (mail Slow Loopa niesie tylko CRITICAL). Zero
     płatnych wywołań; błąd kroku tylko loguje."""
     moment = now or datetime.now(UTC)
     try:
@@ -853,7 +857,7 @@ def _run_model_probe(
     catalogs: dict[str, ModelCatalogPort] | None = None,
 ) -> None:
     """NIEZ-25: czy skonfigurowane modele LLM istnieją (Models API, bez tokenów).
-    Brak modelu = CRITICAL (banner maila i push), błąd sondy = WARNING. Błąd
+    Brak modelu = CRITICAL (góra maila Slow Loopa i push), błąd sondy = WARNING. Błąd
     kroku tylko loguje — trening i recap idą dalej."""
     if not settings.model_probe_enabled:
         return
@@ -1046,7 +1050,12 @@ def _send_weekly_recap(
         ).run(days=WEEKLY_RECAP_DAYS, since=since)
         cost = recap_result.get("cost")
         ready = recap_result["status"] == "recap_ready"
-        if ready or cost is not None:
+        # D-18: CRITICAL przebiegu (sygnał referencyjny, model wspólny, sonda) otwiera mail —
+        # push dochodzi tylko z Telegramem albo Slackiem.
+        critical = [a for a in quota_monitor.alerts if a.severity is QuotaSeverity.CRITICAL]
+        banner_html = render_quota_banner_html(critical, settings.display_timezone)
+        banner_text = render_quota_banner_text(critical, settings.display_timezone)
+        if ready or cost is not None or critical:
             notifier = build_notifier(settings, quota_monitor=quota_monitor)
             # D-19: włączony mail bez kanału (brak sekretów Resend) to niedostarczenie.
             if settings.notifications_enabled and isinstance(notifier, NullNotifier):
@@ -1059,14 +1068,20 @@ def _send_weekly_recap(
                 narrative = recap_result["narrative"]
                 status = notifier.send_report(
                     subject="📅 Tydzień StockAgenta",
-                    html_body=render_weekly_recap_html(recap, narrative, cost=cost),
-                    plain_text=render_weekly_recap_text(recap, narrative, cost=cost),
+                    html_body=banner_html + render_weekly_recap_html(recap, narrative, cost=cost),
+                    plain_text=banner_text + render_weekly_recap_text(recap, narrative, cost=cost),
                 )
             elif cost is not None:
                 status = notifier.send_report(
                     subject="💸 Koszt tygodnia StockAgenta",
-                    html_body=render_weekly_cost_html(cost),
-                    plain_text=render_weekly_cost_text(cost),
+                    html_body=banner_html + render_weekly_cost_html(cost),
+                    plain_text=banner_text + render_weekly_cost_text(cost),
+                )
+            else:
+                status = notifier.send_report(
+                    subject="🚨 Alarm Slow Loopa StockAgenta",
+                    html_body=banner_html,
+                    plain_text=banner_text,
                 )
             # D-19: kanał, który nie przyjął recapu (np. padnięty Resend pod kompozytem),
             # to niedostarczenie — jak wyjątek wysyłki niżej.
