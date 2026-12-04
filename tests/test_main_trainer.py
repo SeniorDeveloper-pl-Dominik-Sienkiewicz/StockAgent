@@ -334,6 +334,50 @@ class TestWeeklyRecapWiring:
 
         notifier.send_report.assert_not_called()
 
+    def _record_critical_alert(self, mocker: Any, source: str) -> None:
+        # Sonda modelu stoi przed recapem, więc jej CRITICAL jest w monitorze przed wysyłką.
+        def probe(settings: Settings, quota_monitor: QuotaMonitor) -> None:
+            quota_monitor.record(build_quota_alert(source))
+
+        mocker.patch("main_trainer._run_model_probe", side_effect=probe)
+
+    def test_ready_recap_mail_opens_with_the_run_critical_alerts(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-18: CRITICAL Slow Loopa (sygnał referencyjny, model wspólny) ma dojść mailem,
+        # nie tylko pushem — bez Telegrama i Slacka nie widziałby go nikt.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "recap_ready")
+        self._record_critical_alert(mocker, "Sygnał referencyjny")
+
+        main_trainer.main(settings)
+
+        sent = notifier.send_report.call_args.kwargs
+        assert sent["subject"] == "📅 Tydzień StockAgenta"
+        assert sent["html_body"].index("Sygnał referencyjny returned 503") < sent[
+            "html_body"
+        ].index("<h2>ok</h2>")
+        assert sent["plain_text"].startswith("=== 🚨 ALERTY")
+        assert "Sygnał referencyjny returned 503" in sent["plain_text"]
+
+    def test_critical_alert_mail_goes_out_when_the_week_has_no_mail(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # Chudy tydzień bez rachunku nie wysyła recapu — CRITICAL i tak musi dojść.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "skipped_below_threshold")
+        self._record_critical_alert(mocker, "Model")
+
+        main_trainer.main(settings)
+
+        notifier.send_report.assert_called_once()
+        sent = notifier.send_report.call_args.kwargs
+        assert sent["subject"] == "🚨 Alarm Slow Loopa StockAgenta"
+        assert "Model returned 503" in sent["html_body"]
+        assert "Model returned 503" in sent["plain_text"]
+
     def test_recap_knows_the_crypto_symbols(
         self, settings: Settings, mock_external_clients: None, mocker: Any
     ) -> None:
