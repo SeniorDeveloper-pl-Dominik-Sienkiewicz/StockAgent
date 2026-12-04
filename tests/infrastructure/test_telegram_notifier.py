@@ -11,6 +11,7 @@ from requests.adapters import HTTPAdapter
 
 from src.application.ports import ReportNotifierPort
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus
 from src.domain.quota import QuotaSeverity
 from src.infrastructure.adapters.telegram_notifier import TelegramNotifier
 
@@ -193,3 +194,18 @@ def test_sends_html_parse_mode_with_escaped_text(notifier: TelegramNotifier, moc
     body = mock_post.call_args.kwargs["json"]
     assert body["parse_mode"] == "HTML"
     assert body["text"] == "<b>A&lt;B &amp; C</b>\n\nx &lt;script&gt; &amp; y"
+
+
+@pytest.mark.parametrize("failure", [_resp(500), requests.ConnectionError("reset")])
+def test_http_error_returns_failed_delivery(
+    notifier: TelegramNotifier, mocker: Any, failure: object
+) -> None:
+    # D-19: kanał nie rzuca, ale mówi, że push nie wyszedł — watch nie stempluje alertu.
+    if isinstance(failure, Exception):
+        mocker.patch("requests.Session.post", side_effect=failure)
+    else:
+        mocker.patch("requests.Session.post", return_value=failure)
+
+    assert notifier.send_report("S", "H", "T") is DeliveryStatus.FAILED
+    mocker.patch("requests.Session.post", return_value=_resp(200))
+    assert notifier.send_report("S", "H", "T") is DeliveryStatus.SENT

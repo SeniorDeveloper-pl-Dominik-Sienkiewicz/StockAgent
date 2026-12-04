@@ -204,7 +204,7 @@ non-secret configuration leaks into a workflow.
 for that reason). *Gains:* one versioned, reviewed, validated source, and a diff that shows
 what changed between two runs.
 
-**Guards** [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_every_real_config_toml_key_is_a_settings_field`, `test_unknown_toml_key_is_rejected` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_no_non_secret_config_leaks_into_workflow`
+**Guards** [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_every_real_config_toml_key_is_a_settings_field`, `test_unknown_toml_key_is_rejected` · [`tests/test_entrypoint_env_smoke.py`](../tests/test_entrypoint_env_smoke.py) `test_every_workflow_step_builds_its_entry_point_without_placeholders`
 
 ### D-8 · The owner's six decisions after the 2026-10-15 audit
 
@@ -421,6 +421,201 @@ CI and the scheduled jobs keep installing wheels only, and the development machi
 Python 3.12.
 
 **Guards** [`tests/test_dependency_bounds.py`](../tests/test_dependency_bounds.py) `test_requires_python_promises_only_the_tested_minor` · [`tests/test_main_tools.py`](../tests/test_main_tools.py) `test_every_subcommand_renders_its_help`
+
+### D-18 · Reference-signal alert per provider
+
+**Date** 2026-12-03 · **Status** in force · **Commits** `a89aafa`, `f820e7f`
+
+The Slow Loop's reference signal (WIA-24) reads stock prices from Finnhub and coin prices from
+CoinGecko, and each symbol that fails is only a log line, so a provider that failed for every
+symbol left a week without reads or settlements and nobody saw it. The trainer step had also
+kept a placeholder `FINNHUB_API_KEY` (`unused-in-slow-loop`) from before the signal existed, and
+Finnhub rejects it on every request. The step now maps the real secret, and the accessors that
+hand a key to an adapter (`require_openai_api_key`, `require_finnhub_api_key`,
+`require_alpha_vantage_api_keys`) refuse any `unused-in-*` value. The alert fires when every
+symbol routed to one provider failed, not when all symbols failed: Finnhub carries the equities
+and CoinGecko the coins, so a dead stock key is not hidden by two healthy coins. It prints
+`::error title=StockAgent::Sygnał referencyjny: padły wszystkie symbole dostawcy <provider>` and
+records one `CRITICAL` alert with the source `Sygnał referencyjny` in the run's quota monitor, so
+`quota_alerts`, the push channel and the Slow Loop mail carry it: every `CRITICAL` of the run opens
+the weekly recap or cost mail as a banner, and a week with neither mail gets a short alarm mail
+(`🚨 Alarm Slow Loopa StockAgenta`) instead, so an owner without Telegram or Slack still sees it; a failure of the whole step alerts
+every provider that has symbols. The exit code stays as it was, in line with the resilience rule
+that one failed source does not fail the run. The same change makes `config.toml` refuse any field
+of `SECRET_SETTINGS_FIELDS` except `edgar_user_agent` and `digest_from_email`, which it holds as
+non-secret values.
+
+*Costs:* a Finnhub outage or a revoked key now turns the Slow Loop run's annotations red and pushes
+a message each week; a workflow that needs a real key must map it, since a placeholder no longer
+starts the adapter. *Gains:* the weekly benchmark cannot go dark unseen, and a secret pasted into
+`config.toml` stops the start instead of entering the repository.
+
+**Guards** [`tests/test_reference_signal_wiring.py`](../tests/test_reference_signal_wiring.py) `test_every_equity_failing_raises_a_critical_reference_alert` · [`tests/test_workflow_env_wiring.py`](../tests/test_workflow_env_wiring.py) `test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `test_trainer_hands_its_quota_monitor_to_the_reference_signal`, `TestWeeklyRecapWiring::test_critical_alert_mail_goes_out_when_the_week_has_no_mail` · [`tests/test_config_toml.py`](../tests/test_config_toml.py) `test_any_secret_field_in_config_toml_is_refused`
+
+### D-19 · The heartbeat says whether the owner got the report
+
+**Date** 2026-12-03, extended 2026-12-04 · **Status** in force, refines NIEZ-13 · **Commits** `2613eb3`, `87e4732`, `1fc244c`, `f9918eb`
+
+The external heartbeat (NIEZ-13) pinged `ok` on exit 0, and an undelivered report keeps exit 0
+by the resilience rule (NIEZ-12, NIEZ-38), so a week of reports lost to a Resend outage or to
+missing secrets looked healthy from outside. With `notifications_enabled = true` and no Resend
+secret, `build_notifier` builds a `NullNotifier`, and the Fast Loop read that as "nothing was meant
+to go out": no annotation, no alert, `cycle_runs.report_delivered` empty. The heartbeat now pings
+`ok` only when the run exits 0 and its report was delivered: the loop's run returns a
+`LoopOutcome(exit_code, report_delivered)`, and `run_with_heartbeat` pings `/fail` otherwise while
+returning the exit code unchanged. A report is undelivered when its email failed, or when the
+email is on and no email channel sent it (`report_undelivered`); the Null case with the email on is
+flagged like a failed send (annotation, CRITICAL alert, `report_delivered` false). The Slow Loop's
+weekly recap follows the same rule; a run that ends before delivery and Shock Watch, which has no
+report, ping on the exit code alone. The deadman, which has no heartbeat, exits 1 when the email is
+on and its notifier is a `NullNotifier`, instead of logging that it sent the alert; with the email
+off it logs that no channel is configured and exits 0.
+
+*Per-loop checks (2026-12-04).* One `HEARTBEAT_URL` shared by three loops let a ping from one
+loop hide the silence of another, so the secret is split into `HEARTBEAT_URL_FAST`,
+`HEARTBEAT_URL_SLOW` and `HEARTBEAT_URL_WATCH`, one external check each; `build_heartbeat(settings,
+loop)` reads only its own loop's field and each workflow maps only its own secret.
+`ReportNotifierPort.send_report` now returns the `DeliveryStatus` of the send: Telegram and Slack
+return `FAILED` on a transport error or an HTTP status from 400 up instead of only logging it,
+the Null channel returns `SKIPPED`, and the composite channel returns `FAILED` when any child
+failed. Every caller reads it: Shock Watch stamps `shock_alerts`, `price_level_alerts` and
+`invalidation_alerted_at` only after a `SENT` push (ALR-14, `src/application/watch_delivery.py`),
+so an undelivered alert is retried by the next hourly run; a `FAILED` recap is flagged undelivered
+like a failed email; the deadman exits 1 when its alert was not sent. Shock Watch writes a
+`cycle_runs` row with `loop='watch'` behind `cycle_runs_enabled`, and the deadman expects one within
+`liveness_watch_max_gap_h` (config 3 h; checked only after `gate_flags_by_schema`, so a database
+without the migration raises no false alarm). When the pooled model of the Slow Loop fails, the
+trainer raises a CRITICAL `Model` alert before the recap, while the exit code stays 0. The cost: a
+recap pushed to a composite channel counts as undelivered when one of its children failed, even if
+another one sent it — the stricter reading, chosen so a dead channel is never hidden by a live one.
+
+*Costs:* the external check turns red on a mail outage although the predictions ran and were
+saved, and a fork or a fresh setup with the email on but no secrets alarms until the secrets are
+set or the email is switched off. *Gains:* a silent mailbox can no longer pass for a quiet week,
+and every job reports a missing channel the same way.
+
+**Guards** [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `TestDeliveryAwareHeartbeat::test_an_undelivered_report_pings_failure_while_exit_stays_zero`, `TestDeliveryAwareHeartbeat::test_a_run_ending_before_delivery_pings_success` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestUndeliveredReportSignal::test_enabled_mail_without_secrets_is_flagged_undelivered` · [`tests/application/test_report_delivery.py`](../tests/application/test_report_delivery.py) `TestReportUndelivered::test_skipped_email_with_notifications_on_is_undelivered` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestWeeklyRecapWiring::test_undelivered_recap_pings_heartbeat_failure` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_overdue_job_with_notifications_on_and_no_channel_exits_one` · [`tests/test_heartbeat_wiring.py`](../tests/test_heartbeat_wiring.py) `test_each_loop_pings_its_own_url` · [`tests/test_workflow_policy.py`](../tests/test_workflow_policy.py) `test_each_scheduled_loop_maps_its_own_heartbeat_secret` · [`tests/test_main_watch.py`](../tests/test_main_watch.py) `TestDeliveryAwareStamps`, `test_watch_run_writes_a_watch_cycle_run` · [`tests/test_main_deadman.py`](../tests/test_main_deadman.py) `test_watch_silent_past_its_gap_raises_a_shock_watch_alert`, `test_missing_schema_version_gives_no_shock_watch_alarm` · [`tests/infrastructure/test_composite_notifier.py`](../tests/infrastructure/test_composite_notifier.py), [`test_telegram_notifier.py`](../tests/infrastructure/test_telegram_notifier.py), [`test_slack_notifier.py`](../tests/infrastructure/test_slack_notifier.py) `test_http_error_returns_failed_delivery` · [`tests/test_main_trainer.py`](../tests/test_main_trainer.py) `TestPooledTrainingLoop::test_failed_shared_model_raises_a_critical_model_alert`
+
+### D-20 · Strong consensus needs a quorum of answers
+
+**Date** 2026-12-03 · **Status** in force, refines MAIL-12 · **Commits** `fa58ebb`, `1fc0394`
+
+`CouncilVerdict.has_strong_consensus()` read only `consensus_strength`, which is computed from the
+votes that came back. When six of seven personas failed (`failed_personas`, MAIL-12), the one
+answer was unanimous with itself, so the email led with "SILNY KONSENSUS" and "rada zgodna", and
+the sizing band could widen, on a single voice. The verdict is now strong only when at least
+⌈N/2⌉ of the N personas called in the cycle answered (`has_quorum`) and the strength reaches the
+threshold; the badge, the lead and subject, and the sizing band (`suggest_band(quorum_met=...)`)
+read that verdict. The quorum gates only this verdict: `consensus_strength`, the
+`council_verdict` JSONB, the attestation payload, the EXP-02 metric and `config_hash` stay as
+they were, so no stored or signed value and no experiment arm changes. The same change makes the
+cycle's paid-call ceiling (FIN-12) cover the mistake diagnosis: over the ceiling reflect stores
+`DIAGNOSIS_CAPPED_INSIGHT`, which the diagnosis repayment (WIA-53) picks up later, instead of
+paying; and an embedding that failed in predict is not retried in save for the same symbol, with
+the graph catching `PortError` from the OpenAI embeddings adapter (ARCH-33).
+
+*Costs:* a partly failed council no longer earns the badge or a wider band even when its answers
+agree, and a capped diagnosis waits for the weekly repayment. *Gains:* the email cannot present
+one surviving voice as the council's agreement, and the cycle ceiling holds for every paid call.
+
+**Guards** [`tests/domain/test_council.py`](../tests/domain/test_council.py) `TestConsensusQuorum::test_strong_consensus_needs_a_quorum_of_answers`, `TestConsensusQuorum::test_quorum_leaves_consensus_strength_unchanged` · [`tests/application/test_report_signals.py`](../tests/application/test_report_signals.py) `TestBuildTradeSignalsSizeBand::test_council_below_quorum_gives_starter_band` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestReflectMistakeDiagnosisGatedByVolatility::test_reflect_diagnosis_respects_cycle_cap`, `TestEmbeddingPersistence::test_embedding_failure_is_attempted_once_per_symbol` · [`tests/infrastructure/test_openai_embeddings.py`](../tests/infrastructure/test_openai_embeddings.py) `TestRetryAndQuota::test_exhausted_rate_limit_raises_quota_exhausted`
+
+### D-21 · A missing `schema_version()` is proof, not doubt
+
+**Date** 2026-12-03 · **Status** in force, refines the NIEZ-30 schema gate (owner's fail-open decision of 2026-10-24) · **Commits** `5107d8e`, `77500d1`
+
+The schema gate (`evaluate_schema_gate`, NIEZ-30) asks the database for its newest applied
+migration through `schema_version()` (migration `071`) and switches off, for the run, every
+enabled flag whose migration the database lacks. On 2026-10-24 the owner chose fail-open: when the
+version cannot be learned, the flags stay on. That rule also covered the function itself being
+absent (`NotFound`, PGRST202), yet an absent function is not missing information: it proves the
+database stands before `071`. A flag such as `paper_ledger_enabled` (`073`) or
+`stale_quote_enabled` (`055`) then stayed on against a schema that cannot take its writes, and
+the first write failed with PGRST204. A `NotFound` from `schema_version()` now reads as version 0:
+every enabled flag mapped in `FLAG_REQUIRED_MIGRATION` is switched off for the run, with one
+WARNING alert in the mail banner saying the database has no `schema_version()` (migration `071`)
+and pointing at the DB Migrate workflow. Every other `PortError` (the database does not answer)
+and an answer that is not an integer keep the 2026-10-24 outcome: flags stay on, one WARNING in
+the log and a note in the run summary.
+
+*Costs:* a database that is merely older than `071` runs without every migration-bound feature
+until DB Migrate runs. *Gains:* no flag writes into a schema that is proven not to have its
+column, and the owner sees why in the mail instead of in a lost prediction.
+
+**Guards** [`tests/application/test_schema_gate.py`](../tests/application/test_schema_gate.py) `test_missing_schema_version_switches_off_flags_needing_071_or_later`, `test_missing_schema_version_also_switches_off_flags_below_071`, `test_unreachable_database_keeps_flags_on` · [`tests/test_schema_gate_wiring.py`](../tests/test_schema_gate_wiring.py) `TestFastLoopSchemaGate::test_a_missing_schema_function_switches_the_flags_off_with_an_alert`, `TestSlowLoopSchemaGate::test_a_missing_schema_function_switches_the_flags_off`
+
+### D-22 · An expired paper position closes at entry, P/L 0
+
+**Date** 2026-12-03 · **Status** in force, refines WIA-59 and WIA-49 · **Commits** `5f80f47`, `77500d1`
+
+The paper ledger (`paper_trades`, WIA-59) opens a position when a prediction is saved and closes
+it when reflect settles the prediction. A prediction older than the reflect window is flagged
+`expired_unverified` (WIA-49) and is never settled, so its position stayed open for good. After
+the symbol loop of every Fast Loop, `CloseExpiredPaperTradesUseCase` now expires stale
+predictions as before (every run, whatever the ledger flag) and, with `paper_ledger_enabled`,
+closes each open position of an expired prediction at its entry price with P/L 0 and
+`exit_reason = 'expired'` (`ExitReason.EXPIRED`, migration `086` widens the CHECK). The equity
+curve takes only `settled` closes, so an expiry never moves it. Before `086` is applied the close
+is refused by the CHECK, translated to `PortError`, logged, and retried on the next run, so the
+sweep needs no new flag. In the same change reflect closes a position from its ledger entry
+(`get_open_paper_trade`: side and entry price as first recorded) instead of from the prediction
+row, which a same-hour re-run can overwrite; with no open entry there is nothing to close.
+
+*Costs:* an expired position counts as a closed trade with no result, and a database without
+`086` logs one warning per open expired position per run until it is migrated. *Gains:* the
+public ledger has no positions open forever, and a re-run can no longer change the side or price
+a position closes from.
+
+**Guards** [`tests/application/test_close_expired_paper_trades.py`](../tests/application/test_close_expired_paper_trades.py) `test_a_failed_close_is_retried_next_run`, `test_a_failed_expiry_of_stale_predictions_is_logged_not_raised`, `test_stale_predictions_expire_with_the_ledger_off` · [`tests/test_main_agent.py`](../tests/test_main_agent.py) `TestExpiredPaperTrades::test_expired_prediction_closes_its_paper_trade` · [`tests/application/test_report_evidence.py`](../tests/application/test_report_evidence.py) `TestLedgerCurve::test_expired_close_stays_out_of_the_curve` · [`tests/application/test_agent_graph.py`](../tests/application/test_agent_graph.py) `TestPaperLedgerInGraph::test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction`
+
+### D-23 · Flags retire on a clock; B1 rolls out in four bundles
+
+**Date** 2026-12-04 · **Status** in force, refines DOC-19 · **Commits** `48bbfd3`
+
+The repository carried 105 `*_enabled` flags and no rule for when one stops being a flag: a flag
+that won its experiment stayed a branch in the code, and sixteen more waited for the end of
+EXP-02 and EXP-03 with no order. `AGENTS.md` now sets a clock. A flag on for 30 days with its
+migration applied is inlined; a flag off for 90 days is retired or gets a dated decision with a
+"Review by" date; a new flag fits only by retiring another, because `FLAG_BASELINE` (105, the
+`Settings` names ending `_enabled` without the two environment switches) is an equality that
+only falls. The sixteen waiting flags (the guard derives them from `config.toml`) are listed in
+Post-experiment rollout in four bundles, each started through its own EXP-05 experiment after
+2027-01-29: B1-A prediction text, B1-B memory, B1-C council prompt, B1-D input, settlement and
+ML serving. The first three are prompt parts that run one experiment at a time; B1-D needs a
+non-prompt arm.
+
+*Costs:* adding a flag now costs a retirement in the same commit, and a flag stuck waiting for a
+migration needs a dated decision rather than silence. *Gains:* the flag count stops growing
+unnoticed and no waiting flag is left without a slot.
+
+**Guards** [`tests/test_quality_gate_sync.py`](../tests/test_quality_gate_sync.py) `test_flag_count_only_falls` · [`tests/test_flag_rationale.py`](../tests/test_flag_rationale.py) `test_every_flag_waiting_for_the_experiments_has_a_rollout_slot`
+
+## Post-experiment rollout
+
+The sixteen flags that wait for the end of EXP-02 and EXP-03 (2027-01-29) and the order they
+leave the waiting room in. EXP-05 runs one experiment per prompt part at a time, earliest
+2027-01-30, so the flags move in four bundles; a bundle is switched on only through its
+experiment, never by hand. `tests/test_flag_rationale.py` derives the waiting set from
+`config.toml` and fails when a waiting flag has no row here or a row names a flag that no longer waits.
+
+| Flag | Bundle | Part | Migration | Start condition | Metric |
+|---|---|---|---|---|---|
+| `prompt_delta_rounding_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `prompt_taint_fence_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `invalidation_level_enabled` | B1-A | prediction prompt | 074 | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `corporate_events_enabled` | B1-A | prediction prompt | none | after EXP-02/03; `corporate_events_enabled` also after the SEC 403 block is lifted, otherwise it moves to B1-B | `hit_rate` |
+| `rag_exact_search_enabled` | B1-B | prediction prompt (memory) | 063 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `rag_point_in_time_enabled` | B1-B | prediction prompt (memory) | 076 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `batch_diagnosis_enabled` | B1-B | prediction prompt (memory) | none | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `diagnosis_judge_enabled` | B1-B | prediction prompt (memory), shadow only | 078 | after B1-A ends (same prompt part, one experiment at a time) | `hit_rate` |
+| `debate_mode_enabled` | B1-C | council prompt | 082 | after EXP-02 ends; may run beside B1-A | `council_hit_rate` |
+| `price_outlier_guard_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `split_detection_enabled` | B1-D | settlement | 062 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `edge_calendar_horizon_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `earnings_calendar_enabled` | B1-D | input | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `ml_sigma_target_enabled` | B1-D | ML serving | none | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `ml_settled_purge_enabled` | B1-D | ML serving | 050 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
+| `shadow_prompt_variant_enabled` | B1-D | ML serving, shadow only | 083 | after EXP-02/03; needs a non-prompt arm in EXP-05 (later run) | `brier` |
 
 ## Flag rationale
 

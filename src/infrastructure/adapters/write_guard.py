@@ -114,6 +114,8 @@ class ReadOnlyRepository(RepositoryPort):
             "get_last_price",
             "get_price_history",
             "get_paper_trades",
+            "get_open_paper_trade",
+            "get_open_expired_paper_trades",
             "get_open_invalidations",
             "get_paper_ledger_head",
             "get_last_prediction_price",
@@ -556,6 +558,12 @@ class ReadOnlyRepository(RepositoryPort):
 
     def get_paper_trades(self, days: int) -> list[LedgerTrade]:
         return self._delegate.get_paper_trades(days)
+
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        return self._delegate.get_open_paper_trade(prediction_id)
+
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        return self._delegate.get_open_expired_paper_trades()
 
     def get_paper_ledger_head(self) -> LedgerHead | None:
         return self._delegate.get_paper_ledger_head()

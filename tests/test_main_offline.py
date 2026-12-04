@@ -150,3 +150,25 @@ def test_offline_subcommand_writes_one_mail_per_cycle(
     assert "Cykl 1" in out and "Cykl 2" in out
     assert "NVDA ✓" in out
     assert network_attempts == []
+
+
+# ARCH-04: ruch z fixture'a (NVDA 100 → 103 w cyklu 1) musi dojść do maila jako procent,
+# a do bazy jako ułamek — test wartości, nie samej struktury maila.
+FIXTURE_MOVE_LABEL = "NVDA +3,0%"
+FIXTURE_MOVE_RATIO = 0.03
+
+
+def test_offline_mail_shows_the_fixture_move_in_percent(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+
+    first = run.cycles[0]
+    body = first.text_path.read_text(encoding="utf-8").split("\n", 1)[1]
+    lead = body.split("===", 3)[2]
+    assert FIXTURE_MOVE_LABEL in first.subject
+    assert FIXTURE_MOVE_LABEL in lead
+    stored = [
+        row.get("gate_delta")
+        for row in run.repository.get_resolved_predictions(30)
+        if row["symbol"] == "NVDA" and row["timestamp"] == first.started_at.isoformat()
+    ]
+    assert stored == [pytest.approx(FIXTURE_MOVE_RATIO)]

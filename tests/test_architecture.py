@@ -15,6 +15,7 @@ infrastruktury ani entry-pointów, a `typing.Any` w domenie ma tylko
 from __future__ import annotations
 
 import ast
+import subprocess
 import sys
 from pathlib import Path
 
@@ -230,3 +231,61 @@ def test_use_cases_do_not_import_pandas(module: str) -> None:
 
 def test_use_cases_glob_sees_the_use_cases() -> None:
     assert {"train_model.py", "backtest.py"} <= set(_layer_modules(USE_CASES_DIR))
+
+
+# --- Entry-pointy: import ciężkich zależności i zapadki rozmiaru -------------------
+
+MAIN_AGENT_MAX_LINES = 3665
+MAIN_WATCH_MAX_LINES = 987
+XGBOOST_PROBE = "import sys, main_watch, main_agent; print('xgboost' in sys.modules)"
+
+
+def test_watch_import_does_not_load_xgboost() -> None:
+    # Świeży interpreter: moduł już załadowany w pytest nie pokazałby prawdziwego importu.
+    probe = subprocess.run(
+        [sys.executable, "-c", XGBOOST_PROBE],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+
+    assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.strip().splitlines()[-1] == "False", (
+        "import main_watch, main_agent ładuje xgboost — importy XGBoostAdapter i "
+        "load_challenger w main_agent.py mają wisieć w fabrykach, nie na poziomie modułu"
+    )
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "limit"),
+    [("main_agent.py", MAIN_AGENT_MAX_LINES), ("main_watch.py", MAIN_WATCH_MAX_LINES)],
+)
+def test_entrypoint_files_only_shrink(entrypoint: str, limit: int) -> None:
+    lines = len((ROOT / entrypoint).read_text(encoding="utf-8").splitlines())
+
+    assert lines <= limit, (
+        f"{entrypoint} ma {lines} linii, zapadka {limit}: przenieś logikę do src/application/, "
+        "zapadka tylko maleje"
+    )
+
+
+def _top_level_function_names(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="budowniczowie raportu nadal leżą w main_agent.py; schodzą w kolejnych krokach",
+)
+def test_main_agent_defines_no_report_builders() -> None:
+    builders = {
+        "_build_track_record",
+        "_build_model_scorecard",
+        "_build_signal_calibration",
+        "_render_report",
+    }
+
+    assert not builders & _top_level_function_names(ROOT / "main_agent.py")

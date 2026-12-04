@@ -422,9 +422,13 @@ def redact_secrets(text: str, secret_values: Iterable[str] = ()) -> str:
     """Zwraca `text` bez sekretów: każdej wartości z `secret_values` (np. kluczy
     z `Settings`, najdłuższe najpierw) i rozpoznawalnych kształtów — parametrów
     `apikey`/`token`/`api_key`/`key`, nagłówków autoryzacji, ścieżki bota
-    Telegrama i URL-a webhooka Slacka."""
+    Telegrama i URL-a webhooka Slacka. Sekret w kształcie URL-a traci też samą
+    ścieżkę (UUID heartbeatu, ścieżka webhooka), bo urllib3 loguje ponowienie
+    bez hosta."""
+    values = [value for value in secret_values if value]
+    candidates = {*values, *(_secret_url_path(value) for value in values)}
     literals = sorted(
-        {value for value in secret_values if len(value) >= MIN_LITERAL_SECRET_LENGTH},
+        {value for value in candidates if len(value) >= MIN_LITERAL_SECRET_LENGTH},
         key=len,
         reverse=True,
     )
@@ -433,6 +437,17 @@ def redact_secrets(text: str, secret_values: Iterable[str] = ()) -> str:
     for pattern, replacement in _SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return text
+
+
+def _secret_url_path(value: str) -> str:
+    """Ścieżka sekretu-URL-a bez końcowego `/`; pusty napis, gdy wartość nie jest URL-em."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    if not (parts.scheme and parts.netloc):
+        return ""
+    return parts.path.rstrip("/")
 
 
 def raise_for_status_redacted(response: requests.Response) -> None:

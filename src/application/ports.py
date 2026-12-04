@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from src.application.report_council_history import InvestorHistory
+from src.application.report_delivery import DeliveryStatus
 from src.domain.analyst_consensus import AnalystConsensus
 from src.domain.attestation import CommitmentLedger, StoredCommitment
 from src.domain.backtest import WalkForwardFold
@@ -1000,6 +1001,16 @@ class RepositoryPort(ABC):
     def get_paper_ledger_head(self) -> LedgerHead | None:
         """Głowa łańcucha (wiersz o największym `seq`); pusty ledger → None."""
 
+    @abstractmethod
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        """D-22: otwarta pozycja predykcji, tak jak weszła do łańcucha (strona i cena
+        wejścia z ledgera, nie z nadpisywalnej predykcji); brak albo zamknięta → None."""
+
+    @abstractmethod
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        """D-22: otwarte pozycje predykcji z flagą `expired_unverified` (WIA-49) —
+        takich już nic nie rozliczy, więc Fast Loop zamyka je po cenie wejścia."""
+
 
 class PredictionStorePort(Protocol):
     """ARCH-32: wąski widok `RepositoryPort`, od którego zależy Fast Loop.
@@ -1093,6 +1104,8 @@ class PredictionStorePort(Protocol):
     def append_paper_trade(self, entry: PaperTradeEntry) -> LedgerRow | None: ...
 
     def close_paper_trade(self, prediction_id: str, close: PaperTradeClose) -> None: ...
+
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None: ...
 
     def save_corporate_action(self, action: SplitSuspicion) -> None: ...
 
@@ -1335,12 +1348,27 @@ class ReportNotifierPort(ABC):
 
     `silent` (ALR-09): wiadomość ma dotrzeć bez dźwięku — cisza nocna pushy watcha.
     Kanał bez takiej opcji (mail) wysyła to samo co zwykle. Alerty CRITICAL
-    operacyjne wołają bez `silent`, więc cisza ich nie dotyczy."""
+    operacyjne wołają bez `silent`, więc cisza ich nie dotyczy.
+
+    Wynik (D-19): `SENT` — kanał przyjął wiadomość, `FAILED` — nie przyjął (kanał push
+    nie rzuca, tylko to mówi), `SKIPPED` — kanał wyłączony (atrapa)."""
 
     @abstractmethod
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None: ...
+    ) -> DeliveryStatus: ...
+
+
+class MultiChannelNotifierPort(ReportNotifierPort):
+    """Kanały push pod jednym portem. `send_report` zostaje ścisły (D-19: `FAILED`, gdy
+    padł którykolwiek kanał) dla raportu i recapu; `send_any` mówi, czy wiadomość doszła
+    choć jednym kanałem — tak liczy dostarczenie watch (ALR-14), żeby martwy kanał nie
+    zostawiał alertu bez stempla i nie ponawiał go co godzinę na żywym."""
+
+    @abstractmethod
+    def send_any(
+        self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
+    ) -> DeliveryStatus: ...
 
 
 class HeartbeatPort(ABC):
@@ -1348,8 +1376,9 @@ class HeartbeatPort(ABC):
 
     Watchdog na tym samym GitHub Actions umiera razem z nim, a GitHub wyłącza
     crony po 60 dniach bez aktywności repo — o ciszy musi powiedzieć ktoś z
-    zewnątrz. Entry point pinguje RAZ, na końcu przebiegu: `ok=True` = przebieg
-    zakończony kodem 0, `ok=False` = porażka. Brak pingu w oknie checku to alarm."""
+    zewnątrz. Entry point pinguje RAZ, na końcu przebiegu: `ok=True` = exit 0 i raport
+    przebiegu dostarczony (albo pętla nie ma raportu), `ok=False` = porażka albo
+    niedostarczony raport (D-19). Brak pingu w oknie checku to alarm."""
 
     @abstractmethod
     def ping(self, ok: bool) -> None: ...

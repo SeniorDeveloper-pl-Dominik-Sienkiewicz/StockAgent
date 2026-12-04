@@ -298,6 +298,18 @@ class TestSubstantiveInsight:
         assert not is_substantive_insight(DIAGNOSIS_BATCH_PENDING_INSIGHT)
         assert DIAGNOSIS_BATCH_PENDING_INSIGHT in UNDIAGNOSED_MISTAKE_PLACEHOLDERS
 
+    def test_capped_diagnosis_is_a_placeholder_repaid_later(self) -> None:
+        # D-20 (FIN-12): diagnoza ucięta sufitem płatnych wywołań cyklu nie jest
+        # lekcją, a spłata diagnoz (WIA-53) diagnozuje ją później w budżecie Slow Loopa.
+        from src.domain.prediction import (
+            DIAGNOSIS_CAPPED_INSIGHT,
+            UNDIAGNOSED_MISTAKE_PLACEHOLDERS,
+            is_substantive_insight,
+        )
+
+        assert DIAGNOSIS_CAPPED_INSIGHT in UNDIAGNOSED_MISTAKE_PLACEHOLDERS
+        assert not is_substantive_insight(DIAGNOSIS_CAPPED_INSIGHT)
+
     def test_rejected_diagnosis_is_neither_a_lesson_nor_owed_a_diagnosis(self) -> None:
         # EXP-10: odrzucona przez sędziego nie wraca do lessons i RAG ani do spłaty.
         from src.domain.prediction import (

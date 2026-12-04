@@ -9,11 +9,13 @@ from unittest.mock import MagicMock
 import pytest
 
 import main_trainer
-from src.application.ports import RepositoryPort
+from src.application.ports import HeartbeatPort, ReportNotifierPort, RepositoryPort
+from src.application.quota_monitor import QuotaMonitor
 from src.config import Settings
 from src.domain.finops import LedgerCost
 from src.domain.quota import QuotaSeverity
 from src.domain.weekly_recap import summarize_weekly_cost
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from tests.entrypoint_support import UNDELIVERED_ANNOTATION, build_quota_alert, build_usage
 
 
@@ -332,6 +334,50 @@ class TestWeeklyRecapWiring:
 
         notifier.send_report.assert_not_called()
 
+    def _record_critical_alert(self, mocker: Any, source: str) -> None:
+        # Sonda modelu stoi przed recapem, więc jej CRITICAL jest w monitorze przed wysyłką.
+        def probe(settings: Settings, quota_monitor: QuotaMonitor) -> None:
+            quota_monitor.record(build_quota_alert(source))
+
+        mocker.patch("main_trainer._run_model_probe", side_effect=probe)
+
+    def test_ready_recap_mail_opens_with_the_run_critical_alerts(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-18: CRITICAL Slow Loopa (sygnał referencyjny, model wspólny) ma dojść mailem,
+        # nie tylko pushem — bez Telegrama i Slacka nie widziałby go nikt.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "recap_ready")
+        self._record_critical_alert(mocker, "Sygnał referencyjny")
+
+        main_trainer.main(settings)
+
+        sent = notifier.send_report.call_args.kwargs
+        assert sent["subject"] == "📅 Tydzień StockAgenta"
+        assert sent["html_body"].index("Sygnał referencyjny returned 503") < sent[
+            "html_body"
+        ].index("<h2>ok</h2>")
+        assert sent["plain_text"].startswith("=== 🚨 ALERTY")
+        assert "Sygnał referencyjny returned 503" in sent["plain_text"]
+
+    def test_critical_alert_mail_goes_out_when_the_week_has_no_mail(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # Chudy tydzień bez rachunku nie wysyła recapu — CRITICAL i tak musi dojść.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "skipped_below_threshold")
+        self._record_critical_alert(mocker, "Model")
+
+        main_trainer.main(settings)
+
+        notifier.send_report.assert_called_once()
+        sent = notifier.send_report.call_args.kwargs
+        assert sent["subject"] == "🚨 Alarm Slow Loopa StockAgenta"
+        assert "Model returned 503" in sent["html_body"]
+        assert "Model returned 503" in sent["plain_text"]
+
     def test_recap_knows_the_crypto_symbols(
         self, settings: Settings, mock_external_clients: None, mocker: Any
     ) -> None:
@@ -478,6 +524,57 @@ class TestWeeklyRecapWiring:
         assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
         alerts = [c.args[0] for c in repository.save_quota_alert.call_args_list]
         assert [a.severity for a in alerts if "nie dotarł" in a.message] == [QuotaSeverity.CRITICAL]
+
+    def test_undelivered_recap_pings_heartbeat_failure(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-19: heartbeat mówi, czy właściciel dostał raport; exit code zostaje 0.
+        settings.weekly_recap_enabled = True
+        settings.symbols = ["AAPL"]
+        _, notifier = self._trainer(settings, mocker, "recap_ready")
+        notifier.send_report.side_effect = RuntimeError("Resend 403")
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        heartbeat.ping.assert_called_once_with(ok=False)
+
+    def test_recap_with_mail_on_and_no_channel_is_flagged_undelivered(
+        self,
+        settings: Settings,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: `NullNotifier` przy `notifications_enabled=true` to brak sekretów, nie cisza.
+        settings.weekly_recap_enabled = True
+        settings.notifications_enabled = True
+        settings.symbols = ["AAPL"]
+        self._trainer(settings, mocker, "recap_ready")
+        mocker.patch("main_trainer.build_notifier", return_value=NullNotifier())
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        heartbeat.ping.assert_called_once_with(ok=False)
+
+    def test_recap_with_mail_off_and_no_channel_pings_success(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        settings.weekly_recap_enabled = True
+        settings.notifications_enabled = False
+        settings.symbols = ["AAPL"]
+        self._trainer(settings, mocker, "recap_ready")
+        mocker.patch("main_trainer.build_notifier", return_value=NullNotifier())
+        heartbeat = MagicMock(spec=HeartbeatPort)
+        mocker.patch("main_agent.build_heartbeat", return_value=heartbeat)
+
+        assert main_trainer.main(settings) == 0
+
+        heartbeat.ping.assert_called_once_with(ok=True)
 
     def test_recap_without_a_failure_leaves_no_annotation(
         self,
@@ -669,6 +766,27 @@ class TestPooledTrainingLoop:
             record.levelno == logging.WARNING and "model wspólny padł" in record.getMessage()
             for record in caplog.records
         )
+
+    def test_failed_shared_model_raises_a_critical_model_alert(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        # D-19: padnięty model wspólny to CRITICAL w `quota_alerts` i push od razu —
+        # wagi zostają z poprzedniego tygodnia, a exit dalej 0 (NIEZ-38).
+        fake_uc = self._trainer(settings, mocker)
+        fake_uc.run_pooled.side_effect = RuntimeError("XGBoost boom")
+        repository = MagicMock(spec=RepositoryPort)
+        mocker.patch("main_trainer.SupabaseRepository", return_value=repository)
+        channel = MagicMock(spec=ReportNotifierPort)
+        mocker.patch("main_trainer.build_push_channels", return_value=[channel])
+
+        assert main_trainer.main(settings) == 0
+
+        saved = [call.args[0] for call in repository.save_quota_alert.call_args_list]
+        model_alerts = [alert for alert in saved if alert.source == "Model"]
+        assert len(model_alerts) == 1
+        assert model_alerts[0].severity is QuotaSeverity.CRITICAL
+        channel.send_report.assert_called_once()
+        assert "Model" in channel.send_report.call_args.args[2]
 
 
 class TestSnapshotModelsLoop:
@@ -1278,3 +1396,29 @@ class TestSlowLoopEarningsCache:
         main_trainer.main(settings)
 
         refresh.assert_called_once()
+
+
+def test_trainer_hands_its_quota_monitor_to_the_reference_signal(
+    settings: Settings, mock_external_clients: None, mocker: Any
+) -> None:
+    # D-18: alert sygnału referencyjnego ma trafić do `quota_alerts` razem z resztą
+    # alertów przebiegu, więc krok dostaje monitor przebiegu, nie własny.
+    settings.symbols = ["AAPL"]
+    fake_uc = MagicMock()
+    fake_uc.run.return_value = {"status": "skipped"}
+    fake_uc.run_pooled.return_value = {"status": "skipped"}
+    mocker.patch("main_trainer.build_use_case", return_value=fake_uc)
+    repository = MagicMock(spec=RepositoryPort)
+    mocker.patch("main_trainer.SupabaseRepository", return_value=repository)
+    alert = build_quota_alert(source="Sygnał referencyjny")
+
+    def record_on_the_runs_monitor(*args: Any, **_: Any) -> None:
+        for argument in args:
+            if isinstance(argument, QuotaMonitor):
+                argument.record(alert)
+
+    mocker.patch("main_trainer._run_reference_signal", side_effect=record_on_the_runs_monitor)
+
+    main_trainer.main(settings)
+
+    repository.save_quota_alert.assert_any_call(alert)

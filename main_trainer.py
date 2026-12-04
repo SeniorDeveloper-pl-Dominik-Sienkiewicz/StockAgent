@@ -42,10 +42,15 @@ from src.application.metering import BudgetedLLMPort, MeteredLLMPort, PaidCallAl
 from src.application.ml_features import feature_set_version
 from src.application.ports import LLMPort, ModelCatalogPort, RepositoryPort, UsageSink
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus, LoopOutcome
 from src.application.report_ops import (
     render_challenger_verdicts_markdown,
     render_direction_variant_markdown,
     render_trainer_summary_markdown,
+)
+from src.application.report_quota_banner import (
+    render_quota_banner_html,
+    render_quota_banner_text,
 )
 from src.application.report_snapshot_training import render_snapshot_models_markdown
 from src.application.report_weekly_recap import (
@@ -91,6 +96,7 @@ from src.domain.finops import slow_loop_paid_budget
 from src.domain.fundamentals_refresh import refresh_budget, select_refresh_batch
 from src.domain.promotion import ChallengerVerdict
 from src.domain.quota import QuotaAlert, QuotaSeverity
+from src.domain.reference_signal import providers_with_every_symbol_failed
 from src.infrastructure.adapters.age_archive import AgeEncryptedArchive, is_age_recipient
 from src.infrastructure.adapters.alert_notifier import DelegatingAlertNotifier
 from src.infrastructure.adapters.alpha_vantage_earnings import AlphaVantageEarningsAdapter
@@ -100,6 +106,7 @@ from src.infrastructure.adapters.alpha_vantage_fundamentals import (
 from src.infrastructure.adapters.cached_earnings import CachedEarningsAdapter
 from src.infrastructure.adapters.cached_fundamentals import CachedFundamentalsAdapter
 from src.infrastructure.adapters.composite_notifier import CompositeNotifier
+from src.infrastructure.adapters.resend_notifier import NullNotifier
 from src.infrastructure.adapters.supabase_repo import SupabaseRepository
 from src.infrastructure.adapters.write_guard import ReadOnlyRepository
 from src.infrastructure.adapters.xgboost_local import XGBoostAdapter
@@ -336,6 +343,8 @@ class _TrainingTally:
     # ML-33: werdykt promocji challengerów (None = flaga off albo odczyt padł).
     challengers: tuple[ChallengerVerdict, ...] | None = None
     feature_store_refreshed: bool = True
+    # D-19: recap tygodnia dotarł do właściciela (albo nie miał wyjść) — dla heartbeatu.
+    recap_delivered: bool = True
     failures: int = 0
     total: int = 0
 
@@ -416,6 +425,28 @@ def _train_pooled_model(
     if tally is not None and isinstance(result, Mapping):
         tally.pooled = result
     return 0
+
+
+SHARED_MODEL_ALERT_SOURCE = "Model"
+
+
+def _alert_failed_shared_model(
+    settings: Settings, quota_monitor: QuotaMonitor, now: datetime
+) -> None:
+    """D-19: padnięty model wspólny to CRITICAL w `quota_alerts`, na górze maila Slow Loopa
+    (D-18) i push od razu — wagi zostają z poprzedniego tygodnia, a exit code dalej 0 (NIEZ-38)."""
+    alert = QuotaAlert(
+        source=SHARED_MODEL_ALERT_SOURCE,
+        severity=QuotaSeverity.CRITICAL,
+        message=(
+            f"Trening modelu wspólnego ({POOLED_MODEL_SYMBOL}) padł — Fast Loop prognozuje "
+            "na wagach z poprzedniego tygodnia."
+        ),
+        action="Sprawdź log kroku „Train XGBoost” w GitHub Actions i ponów Slow Loop.",
+        occurred_at=now,
+    )
+    quota_monitor.record(alert)
+    _push_critical_alerts(settings, [alert])
 
 
 def _evaluate_snapshot_models(
@@ -631,28 +662,84 @@ def _reference_universe(settings: Settings) -> list[str]:
     return [symbol for symbol in trained if symbol not in unsupported]
 
 
+# D-18: źródło alertu o sygnale referencyjnym w `quota_alerts` i nazwa dostawcy w adnotacji.
+REFERENCE_ALERT_SOURCE = "Sygnał referencyjny"
+REFERENCE_PROVIDER_FINNHUB = "Finnhub"
+REFERENCE_PROVIDER_COINGECKO = "CoinGecko"
+
+
+def _reference_provider_symbols(settings: Settings, universe: list[str]) -> dict[str, list[str]]:
+    """D-18: symbole sygnału referencyjnego wg dostawcy ceny — akcje czyta Finnhub,
+    krypto CoinGecko (routing `build_market_port`)."""
+    in_universe = set(universe)
+    return {
+        REFERENCE_PROVIDER_FINNHUB: [s for s in settings.symbols if s in in_universe],
+        REFERENCE_PROVIDER_COINGECKO: [s for s in settings.crypto_symbols if s in in_universe],
+    }
+
+
+def _alert_failed_reference_providers(
+    settings: Settings, quota_monitor: QuotaMonitor, providers: tuple[str, ...], now: datetime
+) -> None:
+    """D-18: dostawca bez ani jednej ceny to awaria klucza albo usługi, nie szum
+    pojedynczego symbolu — adnotacja `::error` i CRITICAL w `quota_alerts` (góra maila
+    Slow Loopa, push), exit code treningu bez zmian. Nazwa dostawcy, nigdy symbol."""
+    alerts: list[QuotaAlert] = []
+    for provider in providers:
+        message = f"Sygnał referencyjny: padły wszystkie symbole dostawcy {provider}"
+        print(f"::error title=StockAgent::{message}", flush=True)
+        alert = QuotaAlert(
+            source=REFERENCE_ALERT_SOURCE,
+            severity=QuotaSeverity.CRITICAL,
+            message=f"{message} — tydzień bez odczytów i rozliczeń reguły referencyjnej.",
+            action=(
+                f"Sprawdź klucz i limit dostawcy {provider} oraz log kroku sygnału "
+                "referencyjnego w GitHub Actions."
+            ),
+            occurred_at=now,
+        )
+        quota_monitor.record(alert)
+        alerts.append(alert)
+    _push_critical_alerts(settings, alerts)
+
+
 def _run_reference_signal(
-    settings: Settings, repository: RepositoryPort, now: datetime | None = None
+    settings: Settings,
+    repository: RepositoryPort,
+    quota_monitor: QuotaMonitor,
+    now: datetime | None = None,
 ) -> None:
     """WIA-24: darmowy sygnał referencyjny raz na przebieg (za flagą, migracja 042).
 
     Cena z routera darmowych źródeł Fast Loopa (Finnhub /quote, CoinGecko) — zero
     płatnych portów. Zapis przez repozytorium Slow Loopa, więc lokalnie (BEZ-08)
     `ReadOnlyRepository` go pomija. Best-effort: błąd kroku nie zmienia exit code'u
-    treningu."""
+    treningu, ale dostawca, któremu padły wszystkie symbole (albo cały krok), dostaje
+    głośny alert (D-18)."""
     if not settings.reference_signal_enabled:
         return
+    moment = now or datetime.now(UTC)
+    universe = _reference_universe(settings)
+    routed = _reference_provider_symbols(settings, universe)
     # Import lokalny — fabryka darmowych cen żyje w DI Containerze Fast Loopa.
     from main_agent import build_market_port
 
     try:
         summary = RunReferenceSignalUseCase(
             market=build_market_port(settings), repository=repository
-        ).run(_reference_universe(settings), now=now)
+        ).run(universe, now=moment)
     except Exception:
         logger.exception("Reference signal failed — pomijam")
+        _alert_failed_reference_providers(
+            settings,
+            quota_monitor,
+            tuple(provider for provider, symbols in routed.items() if symbols),
+            moment,
+        )
         return
     logger.info("Reference signal — %s", summary)
+    failed = providers_with_every_symbol_failed(routed, summary.failed_symbols)
+    _alert_failed_reference_providers(settings, quota_monitor, failed, moment)
 
 
 # NIEZ-19: pewność (migracja 016) jest zawsze; przepis (030) tylko przy jego zapisie.
@@ -681,7 +768,7 @@ def _run_output_drift(
     read_rows: RowsReader | None = None,
 ) -> None:
     """NIEZ-19: tydzień do tygodnia — udział klas, średnia pewność i bias wyjść LLM.
-    Skok to WARNING w `quota_monitor` (banner maila po zapisie alertów). Zero
+    Skok to WARNING w `quota_alerts` (mail Slow Loopa niesie tylko CRITICAL). Zero
     płatnych wywołań; błąd kroku tylko loguje."""
     moment = now or datetime.now(UTC)
     try:
@@ -770,7 +857,7 @@ def _run_model_probe(
     catalogs: dict[str, ModelCatalogPort] | None = None,
 ) -> None:
     """NIEZ-25: czy skonfigurowane modele LLM istnieją (Models API, bez tokenów).
-    Brak modelu = CRITICAL (banner maila i push), błąd sondy = WARNING. Błąd
+    Brak modelu = CRITICAL (góra maila Slow Loopa i push), błąd sondy = WARNING. Błąd
     kroku tylko loguje — trening i recap idą dalej."""
     if not settings.model_probe_enabled:
         return
@@ -932,7 +1019,7 @@ def _send_weekly_recap(
     repository: RepositoryPort,
     quota_monitor: QuotaMonitor,
     llm_port: LLMPort,
-) -> None:
+) -> bool:
     """R-17: niedzielna retrospektywa. Slow Loop chodzi co tydzień i dotąd NIE
     WYSYŁAŁ użytkownikowi nic. Koszt: dokładnie jedno wywołanie LLM tygodniowo
     (FIN-30: w tygodniowym budżecie Slow Loopa).
@@ -940,6 +1027,7 @@ def _send_weekly_recap(
     NIE wychodzi — przy chudym tygodniu recap robiłby dramat z szumu. FIN-26: z
     `cost_ledger_enabled` i `cycle_runs_enabled` mail niesie „💸 Koszt tygodnia”,
     a przy pominiętym recapie wychodzi sam rachunek tygodnia (bez LLM).
+    Zwraca False, gdy mail miał wyjść, a nie dotarł (D-19: heartbeat `/fail`).
     """
     now = datetime.now(UTC)
     # WIA-19: za flagą tydzień liczy się po chwili rozliczenia (migracja 029) —
@@ -961,42 +1049,70 @@ def _send_weekly_recap(
             cost_since=cost_since,
         ).run(days=WEEKLY_RECAP_DAYS, since=since)
         cost = recap_result.get("cost")
-        if recap_result["status"] == "recap_ready":
-            recap = recap_result["recap"]
-            narrative = recap_result["narrative"]
-            build_notifier(settings, quota_monitor=quota_monitor).send_report(
-                subject="📅 Tydzień StockAgenta",
-                html_body=render_weekly_recap_html(recap, narrative, cost=cost),
-                plain_text=render_weekly_recap_text(recap, narrative, cost=cost),
-            )
-        elif cost is not None:
-            build_notifier(settings, quota_monitor=quota_monitor).send_report(
-                subject="💸 Koszt tygodnia StockAgenta",
-                html_body=render_weekly_cost_html(cost),
-                plain_text=render_weekly_cost_text(cost),
-            )
+        ready = recap_result["status"] == "recap_ready"
+        # D-18: CRITICAL przebiegu (sygnał referencyjny, model wspólny, sonda) otwiera mail —
+        # push dochodzi tylko z Telegramem albo Slackiem.
+        critical = [a for a in quota_monitor.alerts if a.severity is QuotaSeverity.CRITICAL]
+        banner_html = render_quota_banner_html(critical, settings.display_timezone)
+        banner_text = render_quota_banner_text(critical, settings.display_timezone)
+        if ready or cost is not None or critical:
+            notifier = build_notifier(settings, quota_monitor=quota_monitor)
+            # D-19: włączony mail bez kanału (brak sekretów Resend) to niedostarczenie.
+            if settings.notifications_enabled and isinstance(notifier, NullNotifier):
+                logger.error("Weekly recap: mail włączony, ale brak kanału — recap nie wyszedł")
+                flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+                return False
+            status = DeliveryStatus.SKIPPED
+            if ready:
+                recap = recap_result["recap"]
+                narrative = recap_result["narrative"]
+                status = notifier.send_report(
+                    subject="📅 Tydzień StockAgenta",
+                    html_body=banner_html + render_weekly_recap_html(recap, narrative, cost=cost),
+                    plain_text=banner_text + render_weekly_recap_text(recap, narrative, cost=cost),
+                )
+            elif cost is not None:
+                status = notifier.send_report(
+                    subject="💸 Koszt tygodnia StockAgenta",
+                    html_body=banner_html + render_weekly_cost_html(cost),
+                    plain_text=banner_text + render_weekly_cost_text(cost),
+                )
+            else:
+                status = notifier.send_report(
+                    subject="🚨 Alarm Slow Loopa StockAgenta",
+                    html_body=banner_html,
+                    plain_text=banner_text,
+                )
+            # D-19: kanał, który nie przyjął recapu (np. padnięty Resend pod kompozytem),
+            # to niedostarczenie — jak wyjątek wysyłki niżej.
+            if status is DeliveryStatus.FAILED:
+                logger.error("Weekly recap: kanał nie przyjął recapu — recap nie wyszedł")
+                flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+                return False
         logger.info("Weekly recap — %s", recap_result.get("status"))
     except Exception:
         logger.exception("Weekly recap failed — pomijam")
         # NIEZ-12: recap miał wyjść, a nie dotarł — widać to w UI Actions (exit 0 zostaje).
         flag_undelivered_report(quota_monitor, now=datetime.now(UTC))
+        return False
+    return True
 
 
 def main(settings: Settings | None = None) -> int:
     resolved = settings or Settings.from_env()
     configure_logging("main_trainer", resolved.secret_values())
-    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0).
-    return run_with_heartbeat(resolved, lambda: _run_with_summary(resolved))
+    # NIEZ-13: ping zewnętrznego heartbeatu na koniec (ok = exit 0 i recap dostarczony, D-19).
+    return run_with_heartbeat(resolved, lambda: _run_with_summary(resolved), loop="slow")
 
 
-def _run_with_summary(settings: Settings) -> int:
+def _run_with_summary(settings: Settings) -> LoopOutcome:
     if refuses_stub_writes(settings):
-        return STUB_WRITES_REFUSED_EXIT_CODE
+        return LoopOutcome(STUB_WRITES_REFUSED_EXIT_CODE)
     tally = _TrainingTally()
     exit_code = _run_slow_loop(settings, tally)
     # NIEZ-22: liczby przebiegu na stronie runu (GitHub Actions), także po porażce.
     write_step_summary(tally.render)
-    return exit_code
+    return LoopOutcome(exit_code, tally.recap_delivered)
 
 
 def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
@@ -1030,11 +1146,13 @@ def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
     trainable = list(dict.fromkeys([*settings.symbols, *settings.crypto_symbols]))
     symbol_failures = _train_symbols(settings, repository, use_case, trainable, tally, run_id)
     failures = symbol_failures + _train_pooled_model(settings, use_case, trainable, tally)
+    if failures > symbol_failures:
+        _alert_failed_shared_model(settings, quota_monitor, datetime.now(UTC))
     _evaluate_snapshot_models(settings, use_case, trainable, tally)
     _evaluate_direction_variant(settings, use_case, trainable, tally)
     _review_challengers(settings, repository, tally)
     tally.failures, tally.total = failures, len(trainable) + 1
-    _run_reference_signal(settings, repository)
+    _run_reference_signal(settings, repository, quota_monitor)
     _run_output_drift(settings, quota_monitor)
     _run_model_probe(settings, quota_monitor)
     _report_db_size(settings, repository)
@@ -1049,7 +1167,9 @@ def _run_slow_loop(settings: Settings, tally: _TrainingTally) -> int:
     paid_llm = _SlowLoopPaidLLM(settings, quota_monitor, usage_ledger)
 
     if settings.weekly_recap_enabled:
-        _send_weekly_recap(settings, repository, quota_monitor, paid_llm.port_for(RECAP_JOB))
+        tally.recap_delivered = _send_weekly_recap(
+            settings, repository, quota_monitor, paid_llm.port_for(RECAP_JOB)
+        )
     if settings.batch_diagnosis_enabled:
         _run_batch_diagnosis(repository, paid_llm.port_for(BATCH_DIAGNOSIS_JOB))
     if settings.diagnosis_backfill_enabled:

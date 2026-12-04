@@ -35,14 +35,14 @@ unless `DB_WRITES_ENABLED=true` ([running-locally](running-locally.md#local-runs
 | `regime_history` | `033` | Model output: market regime per cycle | on, no policies | Fast Loop | Fast Loop (regime hysteresis) |
 | `fx_rates` | `036` | Market data: NBP exchange-rate cache | on, no policies | Fast Loop | Fast Loop |
 | `llm_calls` | `040` | Operational: one row per LLM or embedding request (tokens, cost, run, node, symbol), no prompt text | on, no policies | Fast Loop, Slow Loop (`cost_ledger_enabled`) | nobody in the app yet |
-| `cycle_runs` | `041` | Operational: one row per loop run (run id and attempt, start, duration, symbol counts, paid calls per source, email delivered), no symbols | on, no policies | Fast Loop (`cycle_runs_enabled`) | Fast Loop (start of the last run whose email went out, for the `⚡ Między mailami` window, ALR-06); public status page (`public_status_page_enabled`: Fast Loop and `main_scorecard.py`, aggregates only, NIEZ-33) |
+| `cycle_runs` | `041` | Operational: one row per loop run (run id and attempt, start, duration, symbol counts, paid calls per source, email delivered), no symbols | on, no policies | Fast Loop and Shock Watch (`loop = 'watch'`, D-19), both behind `cycle_runs_enabled` | Fast Loop (start of the last run whose email went out, for the `⚡ Między mailami` window, ALR-06); deadman (newest Shock Watch row, `liveness_watch_max_gap_h`, D-19); public status page (`public_status_page_enabled`: Fast Loop and `main_scorecard.py`, aggregates only, NIEZ-33) |
 | `reference_predictions` | `042` | Model output: the free reference signal (WIA-24) — one row per weekly read with its call and settlement, `recipe_version = 'reference-v1'`, kept out of `prediction_logs` | on, no policies | Slow Loop (`reference_signal_enabled`) | Slow Loop (baseline read and open calls); Fast Loop (outcomes of the window, no symbols, for the Track Record baseline row, WIA-82) |
 | `earnings_cache` | `053` | Market data: the next earnings report date per stock symbol from Alpha Vantage (FIN-11) | on, no policies | Slow Loop (`earnings_cache_enabled`) | Fast Loop (earnings gate) |
 | `price_level_alerts` | `057` | User settings: price levels to alert on (symbol, level, direction, note) with the watch's last reading and the hit time (ALR-11) | on, no policies | Shock Watch (`price_level_alerts_enabled`: adds the `price_alerts` list, records readings, disables a hit) | Shock Watch |
 | `digests` | `061` | Model output: index of the private digest archive (MAIL-24) — one row per cycle with the subject, the lead and the top signals (tickers and labels, no amounts); the full HTML sits in the private Storage bucket `digests` | on, no policies | Fast Loop (`digest_archive_enabled`) | nobody in the app yet |
 | `corporate_actions` | `062` | Market data: suspected stock splits — the quote's previous close against the last price snapshot gave a split ratio (DAT-23), one row per symbol, kind and UTC day | on, no policies | Fast Loop (`split_detection_enabled`) | nobody in the app yet |
 | `shadow_predictions` | `075`, `083` | Model output: the champion's and the challengers' forecasts of the ML leg per saved prediction (model name, weights sha256, return or probability, ML-33); since `083` also the trend and confidence of a prompt or model variant run in shadow (EXP-26) | on, no policies | Fast Loop (`shadow_predictions_enabled`, `shadow_prompt_variant_enabled`) | Slow Loop (promotion verdict in the step summary; the ML read skips the variant's rows) |
-| `paper_trades` | `073` | Model output: the append-only paper ledger (WIA-59) — one paper position per saved prediction (side, entry price and time, cost), closed once at settlement; `row_hash = sha256(canonical entry + prev_hash)` chains the rows, triggers allow only the one-time close and refuse `DELETE` and `TRUNCATE` | on, no policies; `service_role` without `DELETE` and `TRUNCATE` | Fast Loop (`paper_ledger_enabled`: entry in save, close in reflect) | Fast Loop (equity curve, chain head for publication) |
+| `paper_trades` | `073`, `086` (`expired` close) | Model output: the append-only paper ledger (WIA-59) — one paper position per saved prediction (side, entry price and time, cost), closed once at settlement (`settled` or `stale_quote`, side and entry price read from the ledger entry), or, once its prediction is flagged `expired_unverified`, closed at the entry price with P/L 0 as `expired` (D-22), which keeps it off the equity curve; `row_hash = sha256(canonical entry + prev_hash)` chains the rows, triggers allow only the one-time close and refuse `DELETE` and `TRUNCATE` | on, no policies; `service_role` without `DELETE` and `TRUNCATE` | Fast Loop (`paper_ledger_enabled`: entry in save, close in reflect, expired close after the symbol loop) | Fast Loop (equity curve, chain head for publication) |
 | `bot_state` | `079` | Operational: the `getUpdates` offset of the owner's Telegram bot (MAIL-48) — one row per channel, no message text and no chat id | on, no policies | Bot (`telegram_bot_enabled`, after the commands of a run) | Bot (start of a run) |
 | `symbol_mutes` | `080` | User settings: symbols muted from the owner's bot (MAIL-45) — symbol, end of the mute, time of the last `/mute`; symbols are added only through `config.toml` | on, no policies | Bot (`symbol_mutes_enabled`: `/mute` upserts, `/unmute` deletes) | Fast Loop (`symbol_mutes_enabled`: a muted symbol gets no paid analysis and no section, only its price snapshot), Bot (`/watch`) |
 
@@ -121,6 +121,17 @@ Nothing is deleted automatically: there is no retention job and no TTL in the da
   (the Fast Loop ignores it after `muted_until`).
 - `digests` grows by one upserted row per cycle, and the `digests` bucket keeps every archived
   email; the signed links expire after 7 days, the files do not.
+
+**Evidence backup (NIEZ-32).** The weekly Slow Loop export copies every "Model output"
+relation of the table above — `prediction_logs`, `council_votes` (with the council `round`),
+`model_scorecards`, `paper_trades` (with `seq`, `prev_hash` and `row_hash`, so the restored
+ledger re-verifies), `reference_predictions`, `shadow_predictions` and `regime_history` — as an
+allowlist of columns (`EVIDENCE_COLUMNS` in `src/application/use_cases/export_evidence.py`).
+`digests` is the one "Model output" relation left out (`EVIDENCE_EXCLUDED`): it is the index
+of the private Storage archive and is rebuilt from it.
+`tests/application/test_export_evidence.py` fails when a "Model output" row of this table is
+neither exported nor excluded with a reason. The restore runbook is in
+[Running and shipping it](running-locally.md#restoring-the-evidence-backup-niez-48).
 
 ## Rolling out Row Level Security
 

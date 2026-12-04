@@ -491,16 +491,6 @@ def test_docs_name_the_pinned_uv_version() -> None:
 # jest osobną decyzją właściciela, po zebraniu inwentarza (docs/running-locally.md). Przypięcie
 # po SHA z komentarzem wersji pilnuje już test_every_action_is_pinned_by_sha (CI-08).
 HARDEN_RUNNER = "step-security/harden-runner"
-HARDENED_LOOP_WORKFLOWS = frozenset(
-    {"fast_loop_12h.yml", "slow_loop_weekly.yml", "shock_watch_hourly.yml"}
-)
-EXPECTED_HARDENED_JOBS = frozenset(
-    {
-        ("fast_loop_12h.yml", "run-market-agent"),
-        ("slow_loop_weekly.yml", "retrain-predictive-model"),
-        ("shock_watch_hourly.yml", "watch-market-shock"),
-    }
-)
 
 
 def _runs_project_code_with_secrets(job: dict[str, Any]) -> bool:
@@ -512,29 +502,33 @@ def _runs_project_code_with_secrets(job: dict[str, Any]) -> bool:
     )
 
 
-def _secret_bearing_loop_jobs() -> list[tuple[str, str]]:
+def _secret_bearing_jobs() -> list[tuple[str, str]]:
+    """Joby każdego workflowu, które uruchamiają kod projektu z sekretem w env."""
     return [
         (workflow, name)
         for workflow, name in _job_ids()
-        if workflow in HARDENED_LOOP_WORKFLOWS
-        and _runs_project_code_with_secrets(_jobs(_workflow_specs()[workflow])[name])
+        if _runs_project_code_with_secrets(_jobs(_workflow_specs()[workflow])[name])
     ]
 
 
-def test_secret_bearing_job_detection_finds_the_three_loop_jobs() -> None:
-    assert set(_secret_bearing_loop_jobs()) == EXPECTED_HARDENED_JOBS
+def test_every_job_running_project_code_with_secrets_is_hardened() -> None:
+    jobs = _secret_bearing_jobs()
+    assert jobs, "żaden job nie uruchamia kodu projektu z sekretem — strażnik bez celu"
 
+    unhardened = []
+    for workflow, name in jobs:
+        steps = _jobs(_workflow_specs()[workflow])[name].get("steps", [])
+        first = steps[0] if steps else {}
+        if not (
+            str(first.get("uses", "")).startswith(f"{HARDEN_RUNNER}@")
+            and dict(first.get("with") or {}).get("egress-policy") == "audit"
+        ):
+            unhardened.append(f"{workflow}:{name}")
 
-@pytest.mark.parametrize(("workflow", "name"), sorted(EXPECTED_HARDENED_JOBS))
-def test_secret_bearing_jobs_start_with_harden_runner(workflow: str, name: str) -> None:
-    steps = _jobs(_workflow_specs()[workflow])[name].get("steps", [])
-    first = steps[0] if steps else {}
-
-    assert str(first.get("uses", "")).startswith(f"{HARDEN_RUNNER}@"), (
-        f"{workflow}:{name} nie zaczyna się od {HARDEN_RUNNER} — hosty, do których "
-        "wychodzi job z kluczami, nie trafiają do inwentarza"
+    assert unhardened == [], (
+        f"{unhardened} nie zaczynają się od {HARDEN_RUNNER} z `egress-policy: audit` — hosty, "
+        "do których wychodzi job z kluczami, nie trafiają do inwentarza"
     )
-    assert dict(first.get("with") or {}).get("egress-policy") == "audit"
 
 
 def test_harden_runner_never_blocks_traffic() -> None:
@@ -545,10 +539,76 @@ def test_harden_runner_never_blocks_traffic() -> None:
         if str(step.get("uses", "")).startswith(f"{HARDEN_RUNNER}@")
     ]
 
-    assert len(audited) >= len(EXPECTED_HARDENED_JOBS), "żaden harden-runner — nic do pilnowania"
+    assert len(audited) >= len(_secret_bearing_jobs()), "żaden harden-runner — nic do pilnowania"
     for inputs in audited:
         assert inputs.get("egress-policy") == "audit", inputs
         assert "allowed-endpoints" not in inputs, "allowlista należy do trybu block"
+
+
+# WIA-14 i BEZ-12: token z `contents: write` może przepisać repo i Release. Kod z lockfile'a
+# uruchomiony obok kluczy API w takim jobie (kompromitacja zależności) dostałby jedno i drugie,
+# więc zapis należy do osobnego joba bez kluczy, jak `publish-attestation-ledger`.
+def _grants_contents_write(spec: dict[str, Any], job: dict[str, Any]) -> bool:
+    permissions = job.get("permissions", spec.get("permissions"))
+    if isinstance(permissions, str):
+        return permissions == "write-all"
+    return dict(permissions or {}).get("contents") == "write"
+
+
+def test_write_scoped_jobs_run_no_project_code_with_secrets() -> None:
+    write_scoped = [
+        (workflow, name)
+        for workflow, name in _job_ids()
+        if _grants_contents_write(
+            _workflow_specs()[workflow], _jobs(_workflow_specs()[workflow])[name]
+        )
+    ]
+
+    assert write_scoped, "żaden job z `contents: write` — strażnik nie ma czego pilnować"
+    offenders = [
+        f"{workflow}:{name}"
+        for workflow, name in write_scoped
+        if _runs_project_code_with_secrets(_jobs(_workflow_specs()[workflow])[name])
+    ]
+    assert offenders == [], (
+        f"job z `contents: write` uruchamia kod projektu z kluczami: {offenders}"
+    )
+
+
+MODEL_RELEASE_UPLOAD = "gh release upload model-latest"
+# Mail o porażce jobu (NIEZ-23) to jedyny krok publikacji wag, który czyta sekrety.
+FAILURE_ALERT_SECRETS = frozenset({"RESEND_API_KEY", "DIGEST_TO_EMAIL"})
+_SECRET_REFERENCE = re.compile(r"secrets\.(\w+)")
+
+
+def test_model_weights_are_published_by_a_job_without_api_keys() -> None:
+    spec = _workflow_specs()["slow_loop_weekly.yml"]
+    jobs = _jobs(spec)
+    publishers = [
+        name
+        for name, job in jobs.items()
+        if any(MODEL_RELEASE_UPLOAD in str(step.get("run", "")) for step in job.get("steps", []))
+    ]
+
+    assert publishers == ["publish-model-weights"], publishers
+    publisher = jobs["publish-model-weights"]
+    assert publisher.get("permissions") == {"contents": "write"}
+    assert jobs["retrain-predictive-model"].get("permissions") == {"contents": "read"}
+    assert "needs" in publisher and "!cancelled()" in str(publisher.get("if", ""))
+    leaked = [
+        secret
+        for step in publisher.get("steps", [])
+        for secret in _SECRET_REFERENCE.findall(yaml.safe_dump(step))
+        if not (
+            "scripts/notify-failure.sh" in str(step.get("run", ""))
+            and secret in FAILURE_ALERT_SECRETS
+        )
+    ]
+    assert leaked == [], f"job publikacji wag czyta sekrety: {leaked}"
+    assert "secrets." not in yaml.safe_dump(publisher.get("env") or {})
+    scripts = " ".join(str(step.get("run", "")) for step in publisher.get("steps", []))
+    assert not re.search(r"\b(uv|uvx|python3?|pip)\b", scripts), "job publikacji uruchamia Pythona"
+    assert "scripts/notify-failure.sh" in str(publisher["steps"][-1].get("run", ""))
 
 
 # CI-18: job z entry-pointem (`python main_*.py`) i jego sekretami nie potrzebuje pytesta,
@@ -852,3 +912,34 @@ def test_every_checkout_declares_persist_credentials(workflow: str, name: str) -
         assert declared is False or (workflow, name) in _pushing_jobs(), (
             f"{workflow}:{name}: `persist-credentials: true` w jobie, który nie pushuje"
         )
+
+
+# NIEZ-13 (D-19): każda pętla pinguje własny check heartbeatu — jeden wspólny URL musiał mieć okres
+# najdłuższej pętli (tydzień), więc godzinowy watch mógł milczeć dni bez alarmu.
+LOOP_HEARTBEAT_SECRETS = {
+    "main_agent.py": "HEARTBEAT_URL_FAST",
+    "main_trainer.py": "HEARTBEAT_URL_SLOW",
+    "main_watch.py": "HEARTBEAT_URL_WATCH",
+}
+_LOOP_RUN = re.compile(r"python\s+(main_(?:agent|trainer|watch)\.py)\b")
+
+
+def test_each_scheduled_loop_maps_its_own_heartbeat_secret() -> None:
+    mapped: dict[str, set[str]] = {}
+    for workflow, spec in _workflow_specs().items():
+        for job in _jobs(spec).values():
+            for step in job.get("steps", []):
+                env = dict(step.get("env") or {})
+                keys = {key for key in env if key.startswith("HEARTBEAT_URL")}
+                loops = _LOOP_RUN.findall(str(step.get("run", "")))
+                if not loops:
+                    assert not keys, f"{workflow}: heartbeat poza krokiem pętli: {keys}"
+                    continue
+                assert _is_scheduled(spec), f"{workflow}: pętla bez crona"
+                (entrypoint,) = loops
+                own = LOOP_HEARTBEAT_SECRETS[entrypoint]
+                assert keys == {own}, f"{workflow}:{entrypoint} mapuje {sorted(keys)}"
+                assert env[own] == f"${{{{ secrets.{own} }}}}"
+                mapped.setdefault(entrypoint, set()).add(workflow)
+
+    assert set(mapped) == set(LOOP_HEARTBEAT_SECRETS), "pętla bez własnego heartbeatu"

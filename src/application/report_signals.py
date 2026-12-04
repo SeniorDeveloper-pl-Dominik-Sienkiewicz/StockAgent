@@ -232,6 +232,7 @@ def _size_band_for(
         portfolio_var=portfolio_var,
         drawdown=drawdown,
         hedge_effective=hedge_effective,
+        quorum_met=verdict.has_quorum(),
     )
 
 

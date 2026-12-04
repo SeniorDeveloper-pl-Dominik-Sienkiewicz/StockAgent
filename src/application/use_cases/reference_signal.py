@@ -37,7 +37,9 @@ class ReferenceSignalSummary:
     """Liczby przebiegu, bez symboli: zapisane odczyty, wywołania, abstynencje,
     rozliczenia (trafienia, pudła, wygasłe) i symbole, które padły (spośród `total`).
 
-    `held` — odczyty bez wywołania, bo symbol ma już wywołanie sprzed < 6 dni."""
+    `held` — odczyty bez wywołania, bo symbol ma już wywołanie sprzed < 6 dni.
+    `failed_symbols` — nazwy symboli, które padły (D-18: alert per dostawca); nazwy
+    zostają w logu i alercie, nigdy w publicznych wyjściach."""
 
     reads: int
     calls: int
@@ -48,6 +50,7 @@ class ReferenceSignalSummary:
     failures: int
     total: int
     held: int = 0
+    failed_symbols: tuple[str, ...] = ()
 
 
 class RunReferenceSignalUseCase:
@@ -66,12 +69,14 @@ class RunReferenceSignalUseCase:
         open_calls = self._repository.get_open_reference_calls()
 
         tally: Counter[str] = Counter()
+        failed_symbols: list[str] = []
         for symbol in symbols:
             try:
                 self._run_symbol(symbol, moment, reads, open_calls, tally)
             except Exception:
                 logger.exception("Reference signal failed for symbol %s", symbol)
                 tally["failures"] += 1
+                failed_symbols.append(symbol)
 
         return ReferenceSignalSummary(
             reads=tally["reads"],
@@ -83,6 +88,7 @@ class RunReferenceSignalUseCase:
             failures=tally["failures"],
             total=len(symbols),
             held=tally["held"],
+            failed_symbols=tuple(failed_symbols),
         )
 
     def _run_symbol(

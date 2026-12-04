@@ -1,7 +1,9 @@
 """NIEZ-30: bramka schematu — flagi bez swojej migracji wyłączają się na start.
 
-Decyzja właściciela (2026-10-24): gdy `schema_version()` jest niedostępne, flagi
-ZOSTAJĄ (fail-open), a ostrzeżenie trafia do logu i summary — bez alertu w mailu.
+Decyzja właściciela (2026-10-24), doprecyzowana w D-21: gdy baza nie odpowiada albo
+zwraca coś, co nie jest wersją, flagi ZOSTAJĄ (fail-open), a ostrzeżenie trafia do logu
+i summary — bez alertu w mailu. Brak funkcji `schema_version()` (`NotFound`) to wersja 0:
+każda włączona flaga z migracją wyłącza się z alertem.
 """
 
 from __future__ import annotations
@@ -62,16 +64,42 @@ def test_a_migrated_database_changes_nothing() -> None:
     assert outcome.alert is None
 
 
-@pytest.mark.parametrize(
-    "unavailable",
-    [NotFound("PGRST202"), ProviderUnavailable("down")],
-    ids=["function-missing", "database-down"],
-)
-def test_an_unavailable_probe_keeps_the_flags_and_only_logs(
-    unavailable: Exception, caplog: pytest.LogCaptureFixture
+def test_missing_schema_version_switches_off_flags_needing_071_or_later(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     source = MagicMock()
-    source.schema_version.side_effect = unavailable
+    source.schema_version.side_effect = NotFound("PGRST202")
+
+    with caplog.at_level(logging.WARNING):
+        outcome = evaluate_schema_gate(
+            source, {"paper_ledger_enabled": True, "receipts_enabled": False}, now=NOW
+        )
+
+    assert outcome.disabled == frozenset({"paper_ledger_enabled"})
+    assert outcome.alert is not None
+    assert outcome.alert.severity is QuotaSeverity.WARNING
+    assert outcome.alert.source == SCHEMA_ALERT_SOURCE
+    assert "schema_version()" in outcome.alert.message
+    assert "071" in outcome.alert.message
+    assert "paper_ledger_enabled" in outcome.alert.message
+    assert "DB Migrate" in outcome.alert.action
+    assert "switched off for this run" in caplog.text
+
+
+def test_missing_schema_version_also_switches_off_flags_below_071() -> None:
+    source = MagicMock()
+    source.schema_version.side_effect = NotFound("PGRST202")
+
+    outcome = evaluate_schema_gate(source, {"stale_quote_enabled": True}, now=NOW)
+
+    assert outcome.schema_version == 0
+    assert outcome.disabled == frozenset({"stale_quote_enabled"})
+    assert outcome.alert is not None
+
+
+def test_unreachable_database_keeps_flags_on(caplog: pytest.LogCaptureFixture) -> None:
+    source = MagicMock()
+    source.schema_version.side_effect = ProviderUnavailable("down")
 
     with caplog.at_level(logging.WARNING):
         outcome = evaluate_schema_gate(source, {"receipts_enabled": True}, now=NOW)
@@ -79,7 +107,7 @@ def test_an_unavailable_probe_keeps_the_flags_and_only_logs(
     assert outcome.schema_version is None
     assert outcome.disabled == frozenset()
     assert outcome.alert is None
-    assert type(unavailable).__name__ in caplog.text
+    assert "ProviderUnavailable" in caplog.text
     assert "left on" in caplog.text
 
 

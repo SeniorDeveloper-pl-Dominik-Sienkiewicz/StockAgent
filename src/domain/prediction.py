@@ -72,6 +72,10 @@ STALE_QUOTE_INSIGHT = "Nieaktualne notowanie — rozliczenie bez oceny i bez dia
 # ją raz w tygodniu Slow Loop (`BatchDiagnosisUseCase`) nad wszystkimi pudłami tygodnia.
 DIAGNOSIS_BATCH_PENDING_INSIGHT = "Diagnoza czeka na tygodniową diagnozę zbiorczą."
 
+# D-20 (FIN-12): diagnoza ucięta sufitem płatnych wywołań cyklu — reflect nie płaci
+# za nią w tym cyklu, a spłata diagnoz (WIA-53) robi ją później w budżecie Slow Loopa.
+DIAGNOSIS_CAPPED_INSIGHT = "Sufit płatnych wywołań cyklu — diagnoza LLM czeka na spłatę."
+
 # EXP-10: diagnoza, której sędzia z rubryką dał wynik poniżej progu — jej tekst
 # przechodzi do `rejected_diagnosis` (migracja 078), żeby nie trafiała do lessons ani
 # RAG. Nie jest „bez diagnozy”: spłata diagnoz (WIA-53) jej nie ponawia.
@@ -84,6 +88,7 @@ UNDIAGNOSED_MISTAKE_PLACEHOLDERS: tuple[str, ...] = (
     DIAGNOSIS_SKIPPED_INSIGHT,
     LEGACY_DIAGNOSIS_DEFERRED_INSIGHT,
     DIAGNOSIS_BATCH_PENDING_INSIGHT,
+    DIAGNOSIS_CAPPED_INSIGHT,
 )
 
 _PLACEHOLDER_INSIGHTS = frozenset(
@@ -94,6 +99,7 @@ _PLACEHOLDER_INSIGHTS = frozenset(
         LEGACY_DIAGNOSIS_DEFERRED_INSIGHT,
         STALE_QUOTE_INSIGHT,
         DIAGNOSIS_BATCH_PENDING_INSIGHT,
+        DIAGNOSIS_CAPPED_INSIGHT,
         DIAGNOSIS_REJECTED_INSIGHT,
     )
 )

@@ -17,14 +17,30 @@ from typing import Any
 from unittest.mock import Mock
 
 from src.application.ports import ArchiveReceipt, EvidenceArchivePort, EvidenceSourcePort
+from src.application.use_cases import export_evidence
 from src.application.use_cases.export_evidence import (
     EVIDENCE_COLUMNS,
     MANIFEST_NAME,
     ExportEvidenceUseCase,
     archive_name,
 )
+from tests.test_data_and_access_relations import (
+    DATA_AND_ACCESS,
+    MIGRATIONS_DIR,
+    migrated_columns,
+    model_output_relations,
+)
 
 NOW = datetime(2026, 10, 25, 3, 0, tzinfo=UTC)
+EXPORTED_TABLES = {
+    "prediction_logs",
+    "council_votes",
+    "model_scorecards",
+    "paper_trades",
+    "reference_predictions",
+    "shadow_predictions",
+    "regime_history",
+}
 SENSITIVE = ("embedding", "commitment_salt", "news_summary", "email")
 
 
@@ -56,7 +72,10 @@ class _FakeSource(EvidenceSourcePort):
                 }
             ]
         if table == "council_votes":
-            return [{"id": 1, "investor_name": "Buffett", "key_factors": ["moat"], **leaky}]
+            return [
+                {"id": 1, "investor_name": "Buffett", "key_factors": ["moat"], **leaky},
+                {"id": 2, "investor_name": "Buffett", "round": 2, **leaky},
+            ]
         return [{"id": 7, "status": "deployed", "n_samples": 300, **leaky}]
 
 
@@ -79,7 +98,7 @@ def test_only_allowlisted_columns_are_requested() -> None:
 
     ExportEvidenceUseCase(source, Mock(spec=EvidenceArchivePort)).build(now=NOW)
 
-    assert set(source.requested) == {"prediction_logs", "council_votes", "model_scorecards"}
+    assert set(source.requested) == EXPORTED_TABLES
     for table, columns in source.requested.items():
         assert columns == EVIDENCE_COLUMNS[table]
         assert not set(columns) & set(SENSITIVE)
@@ -115,12 +134,7 @@ def test_run_hands_the_files_to_the_encrypting_archive() -> None:
     assert receipt.sha256 == "ab" * 32
     name, files = archive.store.call_args.args
     assert name == "evidence-2026-W43"
-    assert set(files) == {
-        "prediction_logs.csv",
-        "council_votes.csv",
-        "model_scorecards.csv",
-        MANIFEST_NAME,
-    }
+    assert set(files) == {f"{table}.csv" for table in EXPORTED_TABLES} | {MANIFEST_NAME}
 
 
 def test_archive_name_is_the_iso_week() -> None:
@@ -159,3 +173,33 @@ def test_without_the_stale_quote_flag_the_export_leaves_the_column_out() -> None
     manifest = json.loads(files[MANIFEST_NAME])
     assert manifest["tables"]["prediction_logs"]["columns"] == expected
     assert source.requested["council_votes"] == EVIDENCE_COLUMNS["council_votes"]
+
+
+def test_every_model_output_relation_is_exported_or_excluded_with_a_reason() -> None:
+    # NIEZ-32: relacja „Model output” z docs/data-and-access.md poza kopią to dowód,
+    # który przepada razem z projektem — kopia ją eksportuje albo nazywa powód wykluczenia.
+    documented = model_output_relations(DATA_AND_ACCESS.read_text(encoding="utf-8"))
+
+    excluded = export_evidence.EVIDENCE_EXCLUDED
+
+    assert set(EVIDENCE_COLUMNS) | set(excluded) == documented
+    assert not set(EVIDENCE_COLUMNS) & set(excluded)
+    assert all(reason.strip() for reason in excluded.values())
+
+
+def test_council_votes_export_carries_the_round() -> None:
+    # ML-40: bez rundy oba głosy persony wracają jako runda 1 i łamią unikalny klucz
+    # (persona, predykcja, runda) z migracji 082.
+    files = _files()
+
+    rows = list(csv.DictReader(io.StringIO(files["council_votes.csv"].decode("utf-8"))))
+    assert [row.get("round") for row in rows] == ["", "2"]
+
+
+def test_every_exported_column_exists_in_the_migrations() -> None:
+    scripts = [path.read_text(encoding="utf-8") for path in sorted(MIGRATIONS_DIR.glob("*.sql"))]
+    migrated = migrated_columns(scripts)
+
+    for table, columns in EVIDENCE_COLUMNS.items():
+        assert sorted(set(columns) - migrated[table]) == [], f"{table}: kolumna bez migracji"
+        assert len(set(columns)) == len(columns), f"{table}: zdublowana kolumna"

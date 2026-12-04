@@ -163,7 +163,9 @@ class TestPointInTimeAnalogs:
             rag_point_in_time_enabled=True,
         )
 
-        _vector, context, _precedents = _compute_rag_context(deps, {"symbol": "AAPL"}, "news")
+        _vector, context, _precedents, _failed = _compute_rag_context(
+            deps, {"symbol": "AAPL"}, "news"
+        )
 
         assert "ECHO" not in context
         assert repo.find_similar_predictions.call_args.kwargs["limit"] == 12

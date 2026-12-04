@@ -56,6 +56,113 @@ def documented_relations(markdown: str) -> set[str]:
     return {m["name"] for m in _RELATION_ROW.finditer(table)}
 
 
+_RELATION_ROW_WITH_CLASS = re.compile(
+    r"^\| `(?P<name>\w+)` \|[^|\n]*\|\s*(?P<data_class>[^|\n]*)\|", re.MULTILINE
+)
+MODEL_OUTPUT = "Model output"
+
+
+def _relations_table(markdown: str) -> str:
+    section = re.split(r"^## Relations$", markdown, maxsplit=1, flags=re.MULTILINE)[1]
+    section = re.split(r"^## ", section, maxsplit=1, flags=re.MULTILINE)[0]
+    return section.split("\n| Function |", 1)[0]
+
+
+def model_output_relations(markdown: str) -> set[str]:
+    """NIEZ-32: relacje, których kolumna „Data class” zaczyna się od „Model output” —
+    dowód, który kopia zapasowa ma eksportować albo jawnie wykluczać."""
+    return {
+        m["name"]
+        for m in _RELATION_ROW_WITH_CLASS.finditer(_relations_table(markdown))
+        if m["data_class"].strip().startswith(MODEL_OUTPUT)
+    }
+
+
+_CREATE_TABLE_BODY = re.compile(
+    r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _RELATION_NAME + r"\s*\(",
+    re.IGNORECASE,
+)
+_ALTER_TABLE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?" + _RELATION_NAME + r"(?P<actions>[^;]*);",
+    re.IGNORECASE,
+)
+_ADD_COLUMN = re.compile(
+    r"\bADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?(?P<column>\w+)\"?", re.IGNORECASE
+)
+_NOT_A_COLUMN = {"constraint", "primary", "unique", "check", "foreign", "exclude", "like"}
+
+
+def _balanced_body(code: str, start: int) -> str:
+    """Treść nawiasu otwartego tuż przed `start` (do pasującego zamknięcia)."""
+    depth = 1
+    for index in range(start, len(code)):
+        if code[index] == "(":
+            depth += 1
+        elif code[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return code[start:index]
+    return code[start:]
+
+
+def _top_level_items(body: str) -> list[str]:
+    items: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for char in body:
+        if char == "," and depth == 0:
+            items.append("".join(current))
+            current = []
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        current.append(char)
+    items.append("".join(current))
+    return items
+
+
+def migrated_columns(sql_scripts: list[str]) -> dict[str, set[str]]:
+    """NIEZ-32: kolumny każdej tabeli z `CREATE TABLE (...)` i `ALTER TABLE ... ADD COLUMN`
+    (migracje nie usuwają ani nie zmieniają nazw kolumn, więc dodawanie wystarcza)."""
+    columns: dict[str, set[str]] = {}
+    for script in sql_scripts:
+        code = _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", script))
+        for match in _CREATE_TABLE_BODY.finditer(code):
+            table = columns.setdefault(match["name"].lower(), set())
+            for item in _top_level_items(_balanced_body(code, match.end())):
+                words = item.split()
+                if words and words[0].lower() not in _NOT_A_COLUMN:
+                    table.add(words[0].strip('"').lower())
+        for match in _ALTER_TABLE.finditer(code):
+            table = columns.setdefault(match["name"].lower(), set())
+            table.update(m["column"].lower() for m in _ADD_COLUMN.finditer(match["actions"]))
+    return columns
+
+
+def test_model_output_relations_reads_the_data_class_column() -> None:
+    markdown = (
+        "## Relations\n\n| Relation | Migrations | Data class | RLS |\n|---|---|---|---|\n"
+        "| `alpha` | `001`, `002` | Model output: forecasts | on |\n"
+        "| `beta` | `003` | Operational: quotas | on |\n\n"
+        "| Function | Migration |\n|---|---|\n| `gamma` | x | Model output: no | y |\n"
+    )
+
+    assert model_output_relations(markdown) == {"alpha"}
+
+
+def test_column_extractor_reads_create_table_and_add_column() -> None:
+    scripts = [
+        "CREATE TABLE IF NOT EXISTS public.alpha (\n"
+        "    id BIGSERIAL PRIMARY KEY,\n"
+        "    price DECIMAL(14, 4) NOT NULL CHECK (price > 0),\n"
+        "    -- ghost TEXT,\n"
+        "    CONSTRAINT alpha_one UNIQUE (id, price)\n);",
+        "ALTER TABLE alpha ADD COLUMN IF NOT EXISTS note TEXT,\n"
+        "    ADD COLUMN stamp TIMESTAMPTZ, ADD CONSTRAINT x CHECK (note <> '');",
+    ]
+
+    assert migrated_columns(scripts) == {"alpha": {"id", "price", "note", "stamp"}}
+
+
 def test_extractor_follows_create_and_drop_and_skips_comments() -> None:
     scripts = [
         "-- CREATE TABLE IF NOT EXISTS, CREATE INDEX IF NOT EXISTS.\n"

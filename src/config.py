@@ -76,7 +76,10 @@ SECRET_SETTINGS_FIELDS: frozenset[str] = frozenset(
         # Nagłówek SEC niesie adres kontaktowy.
         "edgar_user_agent",
         # NIEZ-13: URL pingu heartbeatu niesie UUID checku — kto go zna, ten pinguje.
-        "heartbeat_url",
+        # D-19: osobny check na pętlę.
+        "heartbeat_url_fast",
+        "heartbeat_url_slow",
+        "heartbeat_url_watch",
         # NIEZ-32: klucz odbiorcy kopii — wartość per deployment, jak sekret (placeholder
         # w `.env.example`); w logach redagowany.
         "backup_age_recipient",
@@ -216,6 +219,7 @@ NON_RECIPE_SETTINGS_FIELDS: frozenset[str] = frozenset(
         "shock_alerts_enabled",
         "liveness_fast_loop_max_gap_h",
         "liveness_slow_loop_max_gap_h",
+        "liveness_watch_max_gap_h",
         "calibration_judge_enabled",
         # WIA-37: wersja reguły oceny kalibracji (Slow Loop) — prognoza ta sama.
         "calibration_score_version_enabled",
@@ -501,11 +505,33 @@ class ModelPriceSettings(BaseModel):
     cache_write: float | None = Field(default=None, ge=0)
 
 
+# D-18: workflowy darmowych jobów podstawiają `unused-in-<job>` tam, gdzie Settings
+# wymaga pola, a job nie pyta dostawcy. Przejście takiej atrapy do adaptera daje
+# 401 na każde żądanie, więc fabryka odrzuca ją głośno przy starcie.
+PLACEHOLDER_SECRET_PREFIX = "unused-in-"
+
+
+def _reject_placeholder(value: str, env_name: str) -> None:
+    if value.startswith(PLACEHOLDER_SECRET_PREFIX):
+        raise ValueError(
+            f"{env_name} holds a workflow placeholder ({PLACEHOLDER_SECRET_PREFIX}*), "
+            "not a key: this entry point calls the provider, so map the real "
+            "secret in its workflow step."
+        )
+
+
 def _required_secret(value: str | None, env_name: str) -> str:
-    """ARCH-05: sekret wymagany przez fabrykę adaptera; pusty albo brak → ValueError."""
+    """ARCH-05: sekret wymagany przez fabrykę adaptera; pusty albo brak → ValueError.
+    D-18: atrapa `unused-in-*` z workflowu to też błąd."""
     if not value:
         raise ValueError(f"{env_name} is required by this entry point but is not set.")
+    _reject_placeholder(value, env_name)
     return value
+
+
+# D-18: pola z `SECRET_SETTINGS_FIELDS`, które commitowany `config.toml` trzyma świadomie —
+# wartości niesekretne (nagłówek SEC z adresem kontaktowym, nadawca maila).
+TOML_HELD_SECRET_FIELDS: frozenset[str] = frozenset({"edgar_user_agent", "digest_from_email"})
 
 
 class _StrictTomlSource(TomlConfigSettingsSource):
@@ -519,6 +545,12 @@ class _StrictTomlSource(TomlConfigSettingsSource):
         unknown = sorted(set(self.toml_data) - set(self.settings_cls.model_fields))
         if unknown:
             raise ValueError(f"Nieznane klucze w {self.toml_file_path}: {', '.join(unknown)}")
+        secrets = sorted(set(self.toml_data) & (SECRET_SETTINGS_FIELDS - TOML_HELD_SECRET_FIELDS))
+        if secrets:
+            raise ValueError(
+                f"Sekrety w {self.toml_file_path}: {', '.join(secrets)} — "
+                "wartości sekretne idą do env / .env / GitHub Secrets."
+            )
         return super().__call__()
 
 
@@ -868,6 +900,9 @@ class Settings(BaseSettings):
     # nie alarmują).
     liveness_fast_loop_max_gap_h: float = 0.0
     liveness_slow_loop_max_gap_h: float = 0.0
+    # NIEZ-11 (D-19): Shock Watch — przerwa od ostatniego wiersza `cycle_runs` z `loop='watch'`;
+    # deadman sprawdza ją tylko za `cycle_runs_enabled` (watch pisze wiersz za tą flagą).
+    liveness_watch_max_gap_h: float = 0.0
     # R-14: Alpha Fusion Score — ważona fuzja 5 źródeł alfa (migracja 022).
     # Wchodzi do promptu LLM i do ml_feature_store jako KANDYDAT na cechę —
     # XGBoost go nie używa (poza `ML_FEATURE_COLUMNS`). Promocję do cech modelu
@@ -1217,10 +1252,12 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     slack_webhook_url: str | None = None
-    # NIEZ-13: SEKRET — URL pingu zewnętrznego heartbeatu (np. healthchecks.io).
-    # Fast Loop, Slow Loop i shock watch pingują go na koniec przebiegu (porażka →
-    # `<URL>/fail`). Brak / pusty = NullHeartbeat, zero requestów.
-    heartbeat_url: str | None = None
+    # NIEZ-13: SEKRETY — URL-e pingu zewnętrznego heartbeatu (np. healthchecks.io),
+    # po jednym na pętlę (D-19): okres checku pasuje do jej crona. Pętla pinguje swój
+    # na koniec przebiegu (porażka → `<URL>/fail`). Brak / pusty = NullHeartbeat.
+    heartbeat_url_fast: str | None = None
+    heartbeat_url_slow: str | None = None
+    heartbeat_url_watch: str | None = None
     # NIEZ-32: klucz publiczny age odbiorcy tygodniowej kopii tabel dowodowych (Slow
     # Loop), z sekretu repo / `.env`. Brak / pusty = kopia pominięta z WARNING-iem,
     # nigdy bez szyfrowania.
@@ -1740,6 +1777,8 @@ class Settings(BaseSettings):
                 "alpha_vantage_api_keys is required — set ALPHA_VANTAGE_API_KEYS "
                 "(comma-separated) or legacy ALPHA_VANTAGE_API_KEY in env."
             )
+        for key in self.alpha_vantage_api_keys:
+            _reject_placeholder(key, "ALPHA_VANTAGE_API_KEYS")
         return self.alpha_vantage_api_keys
 
     def config_hash(self) -> str:

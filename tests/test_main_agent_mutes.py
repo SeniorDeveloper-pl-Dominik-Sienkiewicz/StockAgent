@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, Mock
 import main_agent
 from src.application.errors import ProviderUnavailable
 from src.application.ports import MarketDataPort, SymbolMutePort
+from src.application.report_delivery import DeliveryOutcome
 from src.config import Settings
 from src.domain.value_objects import Money
 from src.domain.watchlist import SymbolMute
@@ -50,7 +51,9 @@ class TestFastLoopMutes:
             "market": market,
             "build_mutes": mocker.patch("main_agent.build_symbol_mutes", return_value=mute_port),
             "snapshot": mocker.patch.object(SupabaseRepository, "save_price_snapshot"),
-            "dispatch": mocker.patch("main_agent._dispatch_reports", return_value=True),
+            "dispatch": mocker.patch(
+                "main_agent._dispatch_reports", return_value=DeliveryOutcome(True)
+            ),
         }
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_market_port", return_value=market)

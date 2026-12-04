@@ -818,6 +818,32 @@ class TestReflectMistakeDiagnosisGatedByVolatility:
         assert kwargs["insight"] == "Zignorowałem szerszy kontekst makro."
         assert "Zignorowałem szerszy kontekst makro." in final["reflection_context"]
 
+    def test_reflect_diagnosis_respects_cycle_cap(
+        self,
+        market_port: Mock,
+        repository_port: Mock,
+        llm_port: Mock,
+        graph_ports: GraphPorts,
+    ) -> None:
+        # D-20 (FIN-12): sufit płatnych wywołań cyklu obejmuje też diagnozę błędu —
+        # po wyczerpaniu sufitu reflect zapisuje placeholder do spłaty (WIA-53).
+        from src.domain.prediction import DIAGNOSIS_CAPPED_INSIGHT
+
+        telemetry = CycleTelemetry()
+        telemetry.record_paid_call("llm")
+        workflow = create_agent_graph(
+            make_deps(**graph_ports, paid_call_cap=1, telemetry=telemetry)
+        )
+        market_port.get_current_price.return_value = Money(Decimal("90.0"))
+        repository_port.get_unverified_prediction.return_value = self._wrong_prediction()
+
+        workflow.compile().invoke(_initial_state("100.0"))
+
+        llm_port.analyze_mistake.assert_not_called()
+        kwargs = repository_port.update_prediction_accuracy.call_args.kwargs
+        assert kwargs["insight"] == DIAGNOSIS_CAPPED_INSIGHT
+        assert kwargs["correction_category"] is None
+
     def test_crypto_uses_crypto_threshold_for_diagnosis_gate(
         self,
         market_port: Mock,
@@ -2493,8 +2519,10 @@ class TestEmbeddingPersistence:
         llm_port: Mock,
         graph_ports: GraphPorts,
     ) -> None:
+        from src.application.errors import ProviderUnavailable
+
         embedding_port = Mock(spec=EmbeddingPort)
-        embedding_port.embed.side_effect = RuntimeError("OpenAI down")
+        embedding_port.embed.side_effect = ProviderUnavailable("OpenAI down")
         workflow = create_agent_graph(
             make_deps(
                 **graph_ports,
@@ -2516,6 +2544,38 @@ class TestEmbeddingPersistence:
         assert final["status"] == "saved"
         saved_record = repository_port.save_prediction.call_args.args[0]
         assert "embedding" not in saved_record
+
+    def test_embedding_failure_is_attempted_once_per_symbol(
+        self,
+        market_port: Mock,
+        sentiment_port: Mock,
+        news_port: Mock,
+        repository_port: Mock,
+        ml_port: Mock,
+        llm_port: Mock,
+        graph_ports: GraphPorts,
+    ) -> None:
+        # FIN-01: embedding jest płatny — padnięty w predict nie jest ponawiany
+        # w save tego samego symbolu; predykcja idzie do bazy bez wektora.
+        from src.application.errors import ProviderUnavailable
+
+        embedding_port = Mock(spec=EmbeddingPort)
+        embedding_port.embed.side_effect = ProviderUnavailable("OpenAI down")
+        workflow = create_agent_graph(make_deps(**graph_ports, embedding_port=embedding_port))
+        market_port.get_current_price.return_value = Money(Decimal("90.0"))
+        _setup_full_analysis_mocks(
+            sentiment_port,
+            news_port,
+            repository_port,
+            ml_port,
+            llm_port,
+        )
+
+        final = workflow.compile().invoke(_initial_state("100.0"))
+
+        assert final["status"] == "saved"
+        assert embedding_port.embed.call_count == 1
+        assert "embedding" not in repository_port.save_prediction.call_args.args[0]
 
 
 # ---------------------------------------------------------------------------
@@ -5343,7 +5403,7 @@ class TestPaidCallMeter:
         embedding_port.embed.assert_called_once()
         assert meter["embedding"] == 1
 
-    def test_save_retry_after_failed_rag_embedding_counts_both_requests(
+    def test_failed_rag_embedding_is_metered_once_without_a_save_retry(
         self,
         market_port: Mock,
         sentiment_port: Mock,
@@ -5352,8 +5412,12 @@ class TestPaidCallMeter:
         ml_port: Mock,
         llm_port: Mock,
     ) -> None:
+        # D-20: embedding padnięty w predict nie jest ponawiany w save — jedna próba,
+        # jeden policzony request.
+        from src.application.errors import ProviderUnavailable
+
         embedding_port = Mock(spec=EmbeddingPort)
-        embedding_port.embed.side_effect = [RuntimeError("503"), [0.1] * 8]
+        embedding_port.embed.side_effect = [ProviderUnavailable("503"), [0.1] * 8]
 
         meter = self._embedding_cycle(
             market_port,
@@ -5365,8 +5429,8 @@ class TestPaidCallMeter:
             embedding_port,
         )
 
-        assert embedding_port.embed.call_count == 2
-        assert meter["embedding"] == 2
+        assert embedding_port.embed.call_count == 1
+        assert meter["embedding"] == 1
 
     def test_save_fallback_embedding_is_metered_in_the_no_memory_arm(
         self,
@@ -8651,6 +8715,24 @@ class TestPaperLedgerInGraph:
 
     _NOW = datetime(2026, 10, 19, 5, 30, tzinfo=UTC)
 
+    @staticmethod
+    def _ledger_entry(side: str = "long", entry: str = "100") -> Any:
+        from src.domain.paper_ledger import PaperTradeEntry, TradeSide
+
+        return PaperTradeEntry(
+            prediction_id="pred-0",
+            symbol="AAPL",
+            side=TradeSide(side),
+            entry_price=Decimal(entry),
+            entry_ts=datetime(2026, 10, 16, 5, 30, tzinfo=UTC),
+            cost_bps=Decimal("10"),
+        )
+
+    @pytest.fixture(autouse=True)
+    def _open_ledger_entry(self, repository_port: Mock) -> None:
+        # D-22: reflect zamyka pozycję z wpisu ledgera, nie z (nadpisywalnej) predykcji.
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry()
+
     @classmethod
     def _deps(cls, repository_port: Mock, llm_port: Mock, **overrides: Any) -> AgentGraphDeps:
         from src.domain.paper_ledger import LedgerCosts
@@ -8810,6 +8892,7 @@ class TestPaperLedgerInGraph:
         from src.application.agent_graph import _reflect_node
 
         repository_port.get_unverified_prediction.return_value = self._last(TrendDirection.BEARISH)
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry("short")
 
         _reflect_node(
             self._deps(repository_port, llm_port),
@@ -8821,6 +8904,56 @@ class TestPaperLedgerInGraph:
         )
 
         assert repository_port.close_paper_trade.call_args.args[1].pnl == Decimal("-0.06")
+
+    def test_paper_trade_close_uses_ledger_entry_not_overwritten_prediction(
+        self, repository_port: Mock, llm_port: Mock
+    ) -> None:
+        # Ręczny re-run upsertem nadpisał predykcję (BULLISH po 100), a ledger trzyma
+        # pierwszą decyzję (SHORT po 106) — zamknięcie liczy się od wpisu ledgera.
+        from src.application.agent_graph import _reflect_node
+        from src.domain.paper_ledger import ExitReason, PaperTradeClose
+
+        repository_port.get_unverified_prediction.return_value = self._last()
+        repository_port.get_open_paper_trade.return_value = self._ledger_entry("short", "106")
+
+        _reflect_node(
+            self._deps(repository_port, llm_port),
+            {
+                **_initial_state("100"),
+                "current_price": Decimal("100"),
+                "delta": Ratio(Decimal("0")),
+            },
+        )
+
+        repository_port.get_open_paper_trade.assert_called_once_with("pred-0")
+        repository_port.close_paper_trade.assert_called_once_with(
+            "pred-0",
+            PaperTradeClose(
+                exit_price=Decimal("100.0000"),
+                exit_ts=self._NOW,
+                pnl=Decimal("0.05660377"),
+                exit_reason=ExitReason.SETTLED,
+            ),
+        )
+
+    def test_no_open_ledger_entry_closes_nothing(
+        self, repository_port: Mock, llm_port: Mock
+    ) -> None:
+        from src.application.agent_graph import _reflect_node
+
+        repository_port.get_unverified_prediction.return_value = self._last()
+        repository_port.get_open_paper_trade.return_value = None
+
+        _reflect_node(
+            self._deps(repository_port, llm_port),
+            {
+                **_initial_state("100"),
+                "current_price": Decimal("106"),
+                "delta": Ratio(Decimal("0.06")),
+            },
+        )
+
+        repository_port.close_paper_trade.assert_not_called()
 
     def test_reflect_without_the_flag_leaves_the_ledger_alone(
         self, repository_port: Mock, llm_port: Mock

@@ -19,6 +19,7 @@ from src.application.cycle_telemetry import CycleTelemetry
 from src.application.ports import PreviousVerdict, RepositoryPort
 from src.application.quota_monitor import QuotaMonitor
 from src.application.report_builder import ReportContext, SymbolResult
+from src.application.report_delivery import DeliveryOutcome
 from src.application.report_evidence import PaperCosts
 from src.application.report_regime import RegimeBanner
 from src.application.run_context import RunContext
@@ -555,7 +556,7 @@ class TestBuildAgentGraphDeps:
         # ML-33: bez flagi DI nie ładuje challengerów i graf nie dotyka shadow_predictions.
         from src.config import MLChallengerSettings
 
-        load = mocker.patch("main_agent.load_challenger")
+        load = mocker.patch("src.infrastructure.adapters.xgboost_local.load_challenger")
         settings.shadow_predictions_enabled = False
         settings.ml_challengers = [
             MLChallengerSettings(name="direction", path="data/models/d.ubj", kind="direction")
@@ -666,7 +667,10 @@ class TestBuildAgentGraphDeps:
         from src.infrastructure.recipe_fingerprints import ml_model_version
 
         direction = MagicMock(name="direction")
-        load = mocker.patch("main_agent.load_challenger", side_effect=[direction, None])
+        load = mocker.patch(
+            "src.infrastructure.adapters.xgboost_local.load_challenger",
+            side_effect=[direction, None],
+        )
         settings.shadow_predictions_enabled = True
         settings.ml_challengers = [
             MLChallengerSettings(name="direction", path="data/models/d.ubj", kind="direction"),
@@ -5457,6 +5461,57 @@ class TestPaidCallCapWiring:
         assert use_case_cls.call_args.args[0].paid_call_cap is None
 
 
+class TestExpiredPaperTrades:
+    """D-22: pozycja papierowa predykcji, która wygasła bez rozliczenia (WIA-49),
+    zamyka się w tym samym przebiegu po cenie wejścia z PnL 0 (`ExitReason.EXPIRED`)."""
+
+    NOW = datetime(2026, 10, 22, 5, 30, tzinfo=UTC)
+
+    def test_expired_prediction_closes_its_paper_trade(
+        self, settings: Settings, mock_external_clients: None, mocker: Any
+    ) -> None:
+        from src.domain.paper_ledger import ExitReason, PaperTradeEntry, TradeSide
+        from src.infrastructure.adapters.in_memory_repo import InMemoryRepository
+
+        repository = InMemoryRepository(clock=lambda: self.NOW)
+        made_at = self.NOW - timedelta(hours=100)
+        prediction_id = repository.save_prediction(
+            {
+                "symbol": settings.symbols[0],
+                "timestamp": made_at.isoformat(),
+                "price_at_prediction": Decimal("100"),
+                "predicted_trend": "BULLISH",
+                "predicted_target_price": Decimal("104"),
+            }
+        )
+        repository.append_paper_trade(
+            PaperTradeEntry(
+                prediction_id=prediction_id,
+                symbol=settings.symbols[0],
+                side=TradeSide.LONG,
+                entry_price=Decimal("100"),
+                entry_ts=made_at,
+                cost_bps=Decimal("10"),
+            )
+        )
+        mocker.patch("main_agent.build_repository", return_value=repository)
+        fake_uc = MagicMock()
+        fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
+        mocker.patch("main_agent.build_use_case", return_value=fake_uc)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
+        ledger_on = settings.model_copy(
+            update={"paper_ledger_enabled": True, "reflection_max_age_hours": 96}
+        )
+
+        main_agent.main(ledger_on, clock=lambda: self.NOW)
+
+        (trade,) = repository.get_paper_trades(days=30)
+        assert trade.close is not None
+        assert trade.close.exit_reason is ExitReason.EXPIRED
+        assert trade.close.exit_price == trade.row.entry.entry_price
+        assert trade.close.pnl == 0
+
+
 class TestLlmLedgerBudgetWiring:
     """FIN-25: limit USD doby i miesiąca z ledgera `llm_calls` czytany raz przed
     budową grafu. Wyczerpany → `AgentGraphDeps.llm_budget_spent` (graf nie płaci
@@ -6539,7 +6594,7 @@ class TestUndeliveredReportSignal:
             "main_agent.build_notifier",
             return_value=MagicMock() if notifier is None else notifier,
         )
-        mocker.patch("main_agent._dispatch_reports", return_value=delivered)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(delivered))
         return main_agent.main(settings), repository
 
     def test_undelivered_report_is_annotated_but_keeps_exit_zero(
@@ -6585,10 +6640,62 @@ class TestUndeliveredReportSignal:
     ) -> None:
         from src.infrastructure.adapters.resend_notifier import NullNotifier
 
+        settings.notifications_enabled = False
         _, repository = self._run_main(settings, mocker, delivered=False, notifier=NullNotifier())
 
         assert "::error" not in capsys.readouterr().out
         repository.save_quota_alert.assert_not_called()
+
+    def test_a_run_without_an_email_channel_with_mail_on_is_undelivered(
+        self,
+        settings: Settings,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: odwrócenie poprzedniego przypadku dla `notifications_enabled=True`.
+        from src.infrastructure.adapters.resend_notifier import NullNotifier
+
+        settings.notifications_enabled = True
+        _, repository = self._run_main(settings, mocker, delivered=True, notifier=NullNotifier())
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        repository.save_quota_alert.assert_called_once()
+
+    def test_enabled_mail_without_secrets_is_flagged_undelivered(
+        self,
+        mock_external_clients: None,
+        mocker: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # D-19: mail włączony w config.toml, ale bez sekretów Resend → `NullNotifier`;
+        # raport nie wyszedł, więc to niedostarczenie, nie „nic nie miało wyjść”.
+        settings = build_settings(
+            notifications_enabled=True,
+            resend_api_key=None,
+            messenger_digest_enabled=False,
+            attestation_enabled=False,
+            cycle_diff_enabled=False,
+        )
+        repository = MagicMock(spec=RepositoryPort)
+        mocker.patch("main_agent.build_repository", return_value=repository)
+        fake_uc = MagicMock()
+        fake_uc.run.return_value = {"status": "saved", "delta": Decimal("0.05")}
+        fake_uc.telemetry.snapshot.return_value.paid_calls = {}
+        mocker.patch("main_agent.build_use_case", return_value=fake_uc)
+        mocker.patch(f"{ASSEMBLY}.fetch_report_context", return_value=(None, [], [], [], []))
+        mocker.patch(f"{ASSEMBLY}.build_track_record", return_value=(None, None, None))
+        mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
+        mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
+        mocker.patch("main_agent._build_user_portfolio", return_value=None)
+        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch("main_agent._publish_public_scorecard")
+
+        assert main_agent.main(settings) == 0
+
+        assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
+        (alert,) = [c.args[0] for c in repository.save_quota_alert.call_args_list]
+        assert alert.source == "Raport"
 
     def test_alert_persistence_failure_never_changes_the_exit_code(
         self,
@@ -6605,7 +6712,7 @@ class TestUndeliveredReportSignal:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=False)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(False))
 
         assert main_agent.main(settings) == 0
         assert UNDELIVERED_ANNOTATION in capsys.readouterr().out.splitlines()
@@ -6629,7 +6736,7 @@ class TestCycleRunRecord:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {"llm": 1, "council_llm": 8}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=delivered)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(delivered))
         main_agent.main(settings, clock=lambda: self._STARTED_AT)
         return repository
 
@@ -6712,7 +6819,7 @@ class TestCycleRunRecord:
         fake_uc = MagicMock()
         fake_uc.run.return_value = {"status": "ignored", "delta": Decimal("0")}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         assert main_agent.main(settings) == 0
 
@@ -7591,7 +7698,9 @@ def test_deliver_report_returns_outcome_per_channel(settings: Settings, mocker: 
     settings.attestation_enabled = False
     settings.public_scorecard_enabled = False
     mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
-    mocker.patch("main_agent.build_push_notifier", return_value=MagicMock())
+    push = MagicMock()
+    push.send_report.return_value = DeliveryStatus.SENT
+    mocker.patch("main_agent.build_push_notifier", return_value=push)
     notifier = MagicMock()
     notifier.send_report.side_effect = RuntimeError("Resend 503")
 
@@ -7634,6 +7743,7 @@ def test_deliver_report_lists_each_subscriber_under_a_masked_address(
 
     def resend(*, recipient: str, **_: object) -> MagicMock:
         channel = MagicMock()
+        channel.send_report.return_value = DeliveryStatus.SENT
         if recipient == "late@example.com":
             channel.send_report.side_effect = RuntimeError("Resend 503")
         return channel
@@ -7684,7 +7794,7 @@ class TestAttestationRevealReconciliation:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         reveals = MagicMock()
         reveals.reconcile.side_effect = on_reconcile
         mocker.patch("main_agent.attestation_reveals", return_value=reveals)
@@ -7794,7 +7904,7 @@ class TestAttestationCycleRoot:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         mocker.patch("main_agent.attestation_reveals", return_value=MagicMock())
         mocker.patch("main_agent._analyze_symbols", side_effect=analyze)
         mocker.patch.dict(
@@ -7850,7 +7960,7 @@ class TestPublicStatusPage:
         fake_uc.telemetry.snapshot.return_value.paid_calls = {}
         mocker.patch("main_agent.build_use_case", return_value=fake_uc)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         mocker.patch("main_agent._analyze_symbols", return_value=([], 0, {}, {}))
         status = MagicMock()
         status.run.side_effect = lambda: calls.append("status")

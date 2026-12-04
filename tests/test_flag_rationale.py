@@ -49,3 +49,54 @@ def test_every_rationale_entry_is_linked_from_configuration() -> None:
 
     assert defined, "sekcja Flag rationale nie ma żadnej kotwicy flag-…"
     assert sorted(defined - _linked_anchors()) == []
+
+
+# Flagi czekające na koniec EXP-02/03: wyłączone w `config.toml`, a blok komentarza nad nimi
+# wskazuje te eksperymenty albo ich datę końca. Każda ma mieć dokładnie jeden wiersz tabeli
+# „Post-experiment rollout”, żeby po 2027-01-29 nie została flaga bez miejsca w kolejce.
+ROLLOUT_HEADING = "## Post-experiment rollout"
+CONFIG_TOML = ROOT / "config.toml"
+_OFF_FLAG = re.compile(r"^([a-z0-9_]+_enabled)\s*=\s*false\b")
+_WAITING_FOR_EXPERIMENTS = re.compile(r"EXP-02|EXP-03|2027-01-29")
+_ROLLOUT_ROW = re.compile(r"^\|\s*`([a-z0-9_]+_enabled)`\s*\|")
+EXPECTED_WAITING_FLAGS = 16
+
+
+def _flags_waiting_for_the_experiments() -> set[str]:
+    lines = CONFIG_TOML.read_text(encoding="utf-8").splitlines()
+    waiting: set[str] = set()
+    for index, line in enumerate(lines):
+        flag = _OFF_FLAG.match(line)
+        if flag is None:
+            continue
+        comment: list[str] = []
+        cursor = index - 1
+        while cursor >= 0 and lines[cursor].startswith("#"):
+            comment.append(lines[cursor])
+            cursor -= 1
+        if _WAITING_FOR_EXPERIMENTS.search(" ".join(comment)):
+            waiting.add(flag.group(1))
+    return waiting
+
+
+def _rollout_rows() -> list[str]:
+    text = DECISIONS.read_text(encoding="utf-8")
+    assert ROLLOUT_HEADING in text, "docs/decisions.md nie ma sekcji Post-experiment rollout"
+    start = text.index(ROLLOUT_HEADING)
+    end = text.find("\n## ", start + 1)
+    section = text[start:] if end == -1 else text[start:end]
+    return [
+        match.group(1)
+        for line in section.splitlines()
+        if (match := _ROLLOUT_ROW.match(line)) is not None
+    ]
+
+
+def test_every_flag_waiting_for_the_experiments_has_a_rollout_slot() -> None:
+    waiting = _flags_waiting_for_the_experiments()
+    rows = _rollout_rows()
+
+    assert len(waiting) == EXPECTED_WAITING_FLAGS, sorted(waiting)
+    assert sorted(waiting - set(rows)) == [], "flaga czeka na eksperymenty, a nie ma wiersza"
+    assert sorted(set(rows) - waiting) == [], "wiersz dla flagi, która nie czeka"
+    assert len(rows) == len(set(rows)), "flaga ma więcej niż jeden wiersz"

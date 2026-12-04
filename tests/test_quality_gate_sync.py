@@ -30,6 +30,8 @@ from typing import Any
 import pytest
 import yaml
 
+from src.config import Settings
+
 ROOT = Path(__file__).parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 GATE_DOCS = ("CLAUDE.md", "AGENTS.md", "docs/running-locally.md", "README.md")
@@ -476,3 +478,24 @@ def test_precommit_mirrors_ci_linters() -> None:
     assert "uv run python -m src.tools.validate_personas" in local_entries
     assert remote_ids >= PRECOMMIT_REMOTE_HOOKS, sorted(PRECOMMIT_REMOTE_HOOKS - remote_ids)
     assert all(re.fullmatch(r"[0-9a-f]{40}", rev) for rev in remote_revs), remote_revs
+
+
+# Liczba flag `*_enabled` tylko maleje: nowa flaga mieści się wyłącznie przez wycofanie innej
+# (AGENTS.md § Konfiguracja). Obniż stałą w commicie, który usuwa rodzinę flag.
+FLAG_BASELINE = 105
+# Przełączniki środowiska czytane z `.env`, nigdy nie wycofywane: poza licznikiem flag.
+ENVIRONMENT_SWITCHES = frozenset({"db_writes_enabled", "paid_calls_enabled"})
+
+
+def test_flag_count_only_falls() -> None:
+    flags = sorted(
+        name
+        for name in Settings.model_fields
+        if name.endswith("_enabled") and name not in ENVIRONMENT_SWITCHES
+    )
+
+    assert "regime_tagging_enabled" in flags, "pole `bool | None` też jest flagą"
+    assert len(flags) == FLAG_BASELINE, (
+        f"flag `*_enabled` jest {len(flags)}, a FLAG_BASELINE to {FLAG_BASELINE}: "
+        "nowa flaga wymaga wycofania innej, wycofanie obniża stałą"
+    )

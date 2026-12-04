@@ -717,6 +717,8 @@ def _offline_cycle(
         crypto_threshold=crypto_threshold,
         crypto_council_threshold=crypto_threshold,
         reflection_min_age_hours=scenario.reflection_min_age_hours,
+        # EXP-01: delta bramki w rekordzie predykcji, jak w produkcji (`gate_delta_enabled`).
+        gate_delta_enabled=True,
         clock=clock,
     )
     use_case = AnalyzeMarketUseCase(deps)

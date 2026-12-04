@@ -82,6 +82,16 @@ class TestBuildTradeSignalsSizeBand:
         assert signals[0].size_band is not None
         assert signals[0].size_band.tier == "starter"
 
+    def test_council_below_quorum_gives_starter_band(self) -> None:
+        # D-20: jedna odpowiedź z siedmiu nie jest silnym konsensusem — banda
+        # nie rośnie, choć zapisana siła konsensusu jest pełna.
+        council = dataclasses.replace(
+            _verdict(consensus=1.0, opinions=(_opinion("BUY"),)), failed_personas=6
+        )
+        signals = build_trade_signals([_saved_result(council=council)], hit_rate=0.7)
+        assert signals[0].size_band is not None
+        assert signals[0].size_band.tier == "starter"
+
     def test_unknown_hitrate_is_conservative(self) -> None:
         # Cold-start: rada przekonana, ale brak track recordu → nie pełna banda.
         council = _verdict(consensus=0.95, opinions=(_opinion("BUY"), _opinion("BUY")))

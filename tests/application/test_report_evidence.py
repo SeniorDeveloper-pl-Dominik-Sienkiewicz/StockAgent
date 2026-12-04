@@ -305,6 +305,21 @@ class TestLedgerCurve:
         assert curve.n_trades == 1
         assert curve.total_return == pytest.approx(0.10)
 
+    def test_expired_close_stays_out_of_the_curve(self) -> None:
+        # D-22: pozycja wygasłej predykcji zamyka się po cenie wejścia z PnL 0 — poza krzywą.
+        from src.application.report_evidence import ledger_curve
+
+        curve = ledger_curve(
+            [
+                _ledger_trade(1, "long", "100", "110"),
+                _ledger_trade(2, "long", "100", "100", reason="expired"),
+            ]
+        )
+
+        assert curve is not None
+        assert curve.n_trades == 1
+        assert curve.total_return == pytest.approx(0.10)
+
     def test_entry_cost_from_the_ledger_row_is_charged(self) -> None:
         from src.application.report_evidence import ledger_curve
 

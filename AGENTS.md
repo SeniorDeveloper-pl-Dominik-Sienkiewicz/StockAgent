@@ -57,7 +57,10 @@ domain  ←  application  ←  infrastructure
   Jedyne miejsce, gdzie konkretne adaptery są łączone z use case'ami. `main_watch.py` (R-11)
   i `main_deadman.py` (NIEZ-11) reużywają fabryk z `main_agent` i NIE WOŁAJĄ żadnego
   płatnego portu ani `save_price_snapshot`; watch zapisuje do bazy wyłącznie stemple swoich
-  alarmów (`shock_alerts`, `price_level_alerts`, `prediction_logs.invalidation_alerted_at`).
+  alarmów (`shock_alerts`, `price_level_alerts`, `prediction_logs.invalidation_alerted_at`),
+  stawiane dopiero po pushu, który zwrócił `SENT` (`application/watch_delivery.py`), i jeden
+  wiersz `cycle_runs` z `loop='watch'` na przebieg za `cycle_runs_enabled` (ślad dla deadmana,
+  D-19). Każda pętla pinguje własny heartbeat (`HEARTBEAT_URL_FAST` / `_SLOW` / `_WATCH`).
   `main_scorecard.py` (WIA-52) tylko czyta bazę i zapisuje pliki strony (scorecard,
   `scorecard.json`, strona statusu NIEZ-33) — bez płatnych portów i bez zapisu do bazy.
   `main_bot.py` (MAIL-48) reużywa fabryk z `main_agent`, nie woła żadnego płatnego portu ani
@@ -66,6 +69,12 @@ domain  ←  application  ←  infrastructure
   Każde narzędzie jednorazowe to podkomenda `main_tools.py`, które jako jedyne składa dla niego
   `Settings` i adaptery, a `src/tools/` trzyma wyłącznie czyste funkcje — osobny `main_<x>.py`
   dostaje tylko entry-point z własnym workflow (ARCH-39, bez wyjątków).
+  `main_watch.py` i `main_deadman.py` importują `main_agent` leniwie, a `main_agent.py` nie
+  ładuje XGBoost na poziomie modułu: `XGBoostAdapter` i `load_challenger` importują fabryki
+  (`build_agent_graph_deps`, `build_shadow_setup`), więc `import main_watch, main_agent` nie
+  wciąga `xgboost` (`test_watch_import_does_not_load_xgboost`). Rozmiar entry-pointów pilnuje
+  zapadka `MAIN_AGENT_MAX_LINES` / `MAIN_WATCH_MAX_LINES` w `tests/test_architecture.py`:
+  nowa logika trafia do `src/application/`, nie do `main_*.py`, a zapadki się nie podnosi.
 
 Nowa integracja zewnętrzna = nowy port w `application/ports.py` + adapter w
 `infrastructure/`. Nigdy nie wstrzykuj konkretnej klasy infrastruktury do `application`.
@@ -220,11 +229,13 @@ są zwolnione.
   (`main_agent`, `main_trainer`, `main_watch`, `main_backtest`) zwracają exit 1 tylko gdy
   **wszystkie** symbole padły (`src/domain/exit_policy.run_exit_code`, NIEZ-38); częściowa
   porażka to exit 0 i WARNING `PARTIAL_FAILURE_LOG`, w Slow Loopie także sam padnięty
-  model wspólny. Niedostarczenie raportu (mail
-  Fast Loopa albo recap Slow Loopa, gdy kanał jest skonfigurowany) też zostawia exit 0,
+  model wspólny (z alertem CRITICAL `source` „Model” w `quota_alerts` i pushem, D-19). Niedostarczenie raportu (mail
+  Fast Loopa albo recap Slow Loopa, który padł, albo `NullNotifier` przy
+  `notifications_enabled = true`) też zostawia exit 0,
   ale nie jest ciche: `flag_undelivered_report` (`main_agent.py`) drukuje adnotację
   `::error title=StockAgent::Raport nie został dostarczony` i zapisuje alert CRITICAL
-  (`source` „Raport”) w `quota_alerts` (NIEZ-12).
+  (`source` „Raport”) w `quota_alerts` (NIEZ-12), a heartbeat pinguje `/fail`
+  (`LoopOutcome`, D-19). Deadman z `NullNotifier` przy włączonym mailu kończy exit 1.
 - **Błędy portów**: taksonomia `src/application/errors.py` (ARCH-33) — `PortError` →
   `ProviderUnavailable`, `QuotaExhausted`, `MalformedPayload`, `NotFound`. Adapter
   tłumaczy wyjątek dostawcy przez `as_port_error`, zachowując typ dostawcy. Nowy kod
@@ -238,7 +249,10 @@ są zwolnione.
   `llm/_retry.py` (`call_with_retry`, `RetryPolicy`) i `llm/_quota.py` (`QuotaEmitter`,
   ARCH-29). Sesja `build_session()` daje żądaniu bez `timeout=` 30 s (TEST-31).
 - **Paper ledger (WIA-59)**: `paper_trades` jest append-only — save otwiera pozycję, reflect
-  zamyka ją raz. `row_hash = sha256(canonicalize(wejście) + prev_hash)` liczy domena
+  zamyka ją raz (`SETTLED` albo `STALE_QUOTE`, strona i cena wejścia z wpisu ledgera
+  `get_open_paper_trade`); pozycję wygasłej predykcji (WIA-49) zamyka po pętli symboli
+  `CloseExpiredPaperTradesUseCase` jako `EXPIRED` po cenie wejścia z PnL 0 (D-22, migracja 086),
+  poza krzywą. `row_hash = sha256(canonicalize(wejście) + prev_hash)` liczy domena
   (`paper_ledger.py`); baza pilnuje liniowości i jednorazowego zamknięcia. Zmiana
   kanonizacji wpisu = nowa `LEDGER_VERSION`. Błąd zapisu ledgera tylko loguje (`PortError`).
 - **Champion/challenger (ML-33)**: prognoza challengera (`ml_challengers`, wagi z Release
@@ -337,6 +351,12 @@ są zwolnione.
   `PAID_CALLS_ENABLED`. W `.env.example` sekrety mają tylko placeholdery (`sk-...`,
   `re_...`, `https://twoj-projekt.supabase.co`, `you@example.com`); nowy sekret w `.env`
   = ten sam klucz z placeholderem w `.env.example` w tym samym kroku.
+- **Flagi wygasają** (`*_enabled`, poza `DB_WRITES_ENABLED` i `PAID_CALLS_ENABLED`): flaga
+  włączona od 30 dni, z zastosowaną migracją, jest wciągana w kod (inline); flaga wyłączona od
+  90 dni jest wycofywana albo dostaje datowaną decyzję w `docs/decisions.md` z datą „Review by”.
+  Nowa flaga niczego nie obniża i mieści się w `FLAG_BASELINE`
+  (`tests/test_quality_gate_sync.py`) tylko przez wycofanie innej; procedura jest w
+  `.maister/docs/standards/global/project-rules.md` („Flags Retire on a Clock”).
 - Sygnał, że robisz to dobrze: `.env` i `.env.example` mają ten sam zestaw kluczy,
   a różnią się wyłącznie wartościami sekretów.
 

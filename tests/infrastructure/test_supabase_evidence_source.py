@@ -57,6 +57,17 @@ def test_reads_requested_columns_in_stable_order(
     mock_client.table.return_value.select.return_value.order.assert_called_with("id")
 
 
+def test_table_without_an_id_pages_by_its_first_column(
+    repo: SupabaseRepository, mock_client: MagicMock
+) -> None:
+    # WIA-59: `paper_trades` nie ma `id` — klucz to `seq`, w kolejności łańcucha.
+    _order(mock_client).range.return_value.execute.return_value = _response([{"seq": 1}])
+
+    repo.read_rows("paper_trades", ("seq", "row_hash"))
+
+    mock_client.table.return_value.select.return_value.order.assert_called_with("seq")
+
+
 def test_paginates_past_the_postgrest_cap(repo: SupabaseRepository, mock_client: MagicMock) -> None:
     full = [{"id": i} for i in range(1000)]
     _order(mock_client).range.return_value.execute.side_effect = [

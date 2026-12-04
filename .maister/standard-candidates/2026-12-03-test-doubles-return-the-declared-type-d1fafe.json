@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-03-test-doubles-return-the-declared-type-d1fafe",
+  "label": "Test doubles return the declared type",
+  "line": "A test double returns a value of the declared return type of the function or port method it replaces, set explicitly — never a bool or int stand-in, and never the unset return of a Mock, which is a truthy Mock — why: a wrong or unset return value makes a status check pass or fail by accident, so the test passes while the caller's success and failure branches go untested; where: Mock(spec=SomePort) stand-ins and patched functions across tests/application and tests/infrastructure; shown by: group 2's bool stand-in for a typed result, and group 9's port stand-in without a status return value",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/testing/test-writing.md",
+  "guards": null,
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-03-wdrozenie-rekomendacji-audytu","date":"2026-12-03","evidence":"group 2, group 9"}
+  ]
+}

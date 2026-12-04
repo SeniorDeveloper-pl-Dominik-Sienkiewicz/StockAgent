@@ -136,13 +136,31 @@ def test_age_is_installed_before_training_without_blocking_it() -> None:
     assert '[ -n "$BACKUP_AGE_RECIPIENT" ]' in steps[install]["run"]
 
 
+# Wagi modelu i tak są publiczne w Release `model-latest`; artefakt tylko przekazuje je
+# jobowi publikacji bez kluczy (BEZ-12). Każdy inny upload byłby jawną kopią dowodów.
+MODEL_WEIGHT_UPLOADS = frozenset(
+    {
+        "data/models/price_predictor.ubj",
+        "data/models/price_predictor.json",
+        "data/models/price_predictor_direction.ubj",
+    }
+)
+
+
+def _upload_paths(upload: dict[str, Any]) -> list[str]:
+    return [p.strip() for p in str(upload["with"]["path"]).splitlines() if p.strip()]
+
+
 def test_only_encrypted_files_are_uploaded_with_90_day_retention() -> None:
     steps = _steps()
     uploads = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact")]
+    evidence = [u for u in uploads if str(u["with"]["name"]).startswith("evidence-backup-")]
+    others = [u for u in uploads if u not in evidence]
 
-    (upload,) = uploads
-    paths = [p.strip() for p in str(upload["with"]["path"]).splitlines() if p.strip()]
+    (upload,) = evidence
+    paths = _upload_paths(upload)
     assert paths and all(p.endswith(".age") for p in paths)
+    assert all(set(_upload_paths(other)) <= MODEL_WEIGHT_UPLOADS for other in others)
     assert upload["with"]["retention-days"] == 90
     assert upload["with"]["if-no-files-found"] == "ignore"
     assert str(upload.get("if", "")).replace(" ", "") == "${{!cancelled()}}"

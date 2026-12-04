@@ -1,15 +1,9 @@
-"""Regression guard — po centralizacji configu do `config.toml` workflow
-wstrzykuje WYŁĄCZNIE sekrety; config niewrażliwy czytany jest wprost z pliku.
+"""Okablowanie workflowów: publikacja artefaktów, uprawnienia, przypięcia i sekrety kroków.
 
-Historia: GitHub Actions nie eksportuje `vars.*`/`secrets.*` automatycznie —
-trzeba je jawnie wymienić w `env:` kroku. Wcześniej trzymaliśmy tam też config
-niewrażliwy (SYMBOLS, CRYPTO_SYMBOLS, COUNCIL_*…), co rodziło drift
-`.env` ↔ `.env.example` ↔ workflow. Teraz ten config żyje w `config.toml`
-(czytany przez `Settings`), więc workflow ma zostać czysty od niego.
-
-Ten test pilnuje obu stron:
-1. wszystkie SEKRETY są zmapowane (inaczej brak klucza w procesie → crash),
-2. żaden config niewrażliwy nie wrócił do workflow (inaczej znów drift).
+Po centralizacji configu do `config.toml` workflow wstrzykuje WYŁĄCZNIE sekrety; config
+niewrażliwy czytany jest wprost z pliku. To, że każdy krok `python main_*.py` mapuje
+sekrety, o które pytają jego fabryki, i nic poza nimi, pilnuje wyprowadzony z workflowów
+`tests/test_entrypoint_env_smoke.py`.
 """
 
 from __future__ import annotations
@@ -30,40 +24,6 @@ import yaml
 ROOT = Path(__file__).parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "fast_loop_12h.yml"
 
-# Sekrety, które MUSZĄ trafić do env kroku agenta (config.toml ich nie zawiera).
-REQUIRED_SECRET_KEYS = {
-    "SUPABASE_URL",
-    "SUPABASE_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "FINNHUB_API_KEY",
-    "ALPHA_VANTAGE_API_KEYS",
-    "RESEND_API_KEY",
-    "DIGEST_TO_EMAIL",
-}
-
-# Config niewrażliwy — należy do config.toml, NIE do workflow. Gdyby któryś tu
-# wrócił, drift wraca razem z nim.
-FORBIDDEN_NONSECRET_KEYS = {
-    "SYMBOLS",
-    "SYMBOLS_ETF",
-    "CRYPTO_SYMBOLS",
-    "CRYPTO_VOLATILITY_THRESHOLD",
-    "VOLATILITY_THRESHOLD",
-    "COUNCIL_VOLATILITY_THRESHOLD",
-    "COUNCIL_LLM_PROVIDER",
-    "COUNCIL_LLM_MODEL",
-    "LLM_PROVIDER",
-    "SYMBOL_THROTTLE_SECONDS",
-    "SYMBOLS_UNSUPPORTED_PRICE",
-    "RISK_SYMBOLS",
-    "RISK_SYMBOL_TYPES",
-    "NBP_ENABLED",
-    "NOTIFICATIONS_ENABLED",
-    "DIGEST_FROM_EMAIL",
-    "ML_MODEL_PATH",
-}
-
 
 def _steps() -> list[dict[str, Any]]:
     spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
@@ -75,24 +35,6 @@ def _run_agent_env() -> dict[str, object]:
     run_step = next(s for s in _steps() if str(s.get("run", "")).endswith("main_agent.py"))
     env: dict[str, object] = run_step.get("env", {})
     return env
-
-
-def test_all_required_secrets_are_mapped() -> None:
-    env_keys = set(_run_agent_env().keys())
-    missing = REQUIRED_SECRET_KEYS - env_keys
-    assert not missing, (
-        f"fast_loop_12h.yml nie mapuje sekretów {sorted(missing)} do env "
-        f"kroku agenta — bez nich proces dostanie pusty klucz i padnie."
-    )
-
-
-def test_no_non_secret_config_leaks_into_workflow() -> None:
-    env_keys = set(_run_agent_env().keys())
-    leaked = FORBIDDEN_NONSECRET_KEYS & env_keys
-    assert not leaked, (
-        f"Config niewrażliwy {sorted(leaked)} wrócił do workflow — miejsce na "
-        f"to jest w config.toml (single source of truth), inaczej drift wraca."
-    )
 
 
 def test_config_toml_exists() -> None:
@@ -795,6 +737,48 @@ def test_slow_loop_maps_real_alpha_vantage_secret() -> None:
     assert _slow_loop_trainer_env().get("ALPHA_VANTAGE_API_KEYS") == expected
 
 
+def test_slow_loop_trainer_never_hands_a_placeholder_to_an_adapter(
+    monkeypatch: pytest.MonkeyPatch, mocker: Any
+) -> None:
+    """D-18: krok sygnału referencyjnego czyta ceny z Finnhub, więc trener dostaje
+    prawdziwy klucz. Test składa `Settings` z prawdziwego `config.toml` i `env:` kroku
+    trenera (sekret → atrapa testowa, literał zostaje) i patrzy, jaki klucz dostaje adapter."""
+    import main_trainer
+    from src.application.quota_monitor import QuotaMonitor
+    from src.application.use_cases.reference_signal import (
+        ReferenceSignalSummary,
+        RunReferenceSignalUseCase,
+    )
+    from src.infrastructure.adapters.finnhub_api import FinnhubAdapter
+    from src.infrastructure.adapters.in_memory_repo import InMemoryRepository
+    from tests.entrypoint_support import isolated_settings
+
+    monkeypatch.delenv("STOCKAGENT_DISABLE_TOML", raising=False)
+    monkeypatch.delenv("STOCKAGENT_TOML_FILE", raising=False)
+    for key, value in _slow_loop_trainer_env().items():
+        text = str(value)
+        monkeypatch.setenv(key, f"ci-secret-{key}" if "${{ secrets." in text else text)
+    settings = isolated_settings()
+    assert settings.reference_signal_enabled, "config.toml wyłączył krok sygnału referencyjnego"
+    constructed = mocker.spy(FinnhubAdapter, "__init__")
+    mocker.patch("main_trainer.build_push_channels", return_value=[])
+    # Adapter powstaje w `build_market_port`, przed `run`: przebieg po ~42 symbolach z
+    # ponowieniami przy zablokowanych socketach nic tu nie dowodzi, a kosztował ~64 s.
+    mocker.patch.object(
+        RunReferenceSignalUseCase,
+        "run",
+        return_value=ReferenceSignalSummary(
+            reads=0, calls=0, abstained=0, hits=0, misses=0, expired=0, failures=0, total=0
+        ),
+    )
+
+    main_trainer._run_reference_signal(settings, InMemoryRepository(), QuotaMonitor())
+
+    assert constructed.call_count == 1, "krok nie zbudował adaptera Finnhub"
+    keys = [str(call.kwargs.get("api_key", call.args[1:2])) for call in constructed.call_args_list]
+    assert not [key for key in keys if "unused-in-" in key], keys
+
+
 # MAIL-04: funkcje push w Fast Loopie i sekrety kanałów, bez których milczą.
 PUSH_FEATURE_FLAGS = ("messenger_digest_enabled", "realtime_alerts_enabled")
 PUSH_CHANNEL_SECRETS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SLACK_WEBHOOK_URL")
@@ -963,18 +947,24 @@ def test_fast_loop_downloads_every_configured_challenger_before_the_agent() -> N
         assert run.lstrip().startswith("if gh release download")
 
 
-def test_slow_loop_write_permission_is_scoped_to_the_trainer_job() -> None:
+def test_slow_loop_write_permission_is_scoped_to_the_publish_job() -> None:
     # BEZ-12: `contents: write` na poziomie workflowu dostałby każdy dopisany job.
-    # Upload wag do Release (CI-13) idzie domyślnym GITHUB_TOKEN, więc checkout nie
-    # potrzebuje `token:`.
+    # Upload wag do Release (CI-13) idzie domyślnym GITHUB_TOKEN joba publikacji, a trener
+    # z kluczami API czyta tylko repo, więc żaden checkout nie potrzebuje `token:`.
     workflow = ROOT / ".github" / "workflows" / "slow_loop_weekly.yml"
     spec = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    job = spec["jobs"]["retrain-predictive-model"]
-    checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses", "")))
+    jobs = spec["jobs"]
+    checkouts = [
+        step
+        for job in jobs.values()
+        for step in job["steps"]
+        if "actions/checkout" in str(step.get("uses", ""))
+    ]
 
     assert "write" not in dict(spec.get("permissions") or {}).values()
-    assert job.get("permissions") == {"contents": "write"}
-    assert "token" not in dict(checkout.get("with") or {})
+    assert jobs["retrain-predictive-model"].get("permissions") == {"contents": "read"}
+    assert jobs["publish-model-weights"].get("permissions") == {"contents": "write"}
+    assert checkouts and all("token" not in dict(s.get("with") or {}) for s in checkouts)
 
 
 # BEZ-03: GitHub maskuje sekret tylko w całości. Element sekretu CSV (jeden klucz
@@ -1061,29 +1051,32 @@ def test_mask_script_without_keys_is_a_quiet_no_op(value: str | None) -> None:
     assert result.stdout == ""
 
 
-# NIEZ-13: zewnętrzny heartbeat — każdy cron pętli pinguje go na koniec przebiegu.
-# Brak sekretu w repo daje pusty string, a pusty `HEARTBEAT_URL` = NullHeartbeat.
+# NIEZ-13: zewnętrzny heartbeat — każdy cron pętli pinguje na koniec przebiegu własny check
+# (D-19). Brak sekretu w repo daje pusty string, a pusty URL = NullHeartbeat.
 HEARTBEAT_ENTRYPOINTS = {
-    "fast_loop_12h.yml": "main_agent.py",
-    "slow_loop_weekly.yml": "main_trainer.py",
-    "shock_watch_hourly.yml": "main_watch.py",
+    "fast_loop_12h.yml": ("main_agent.py", "HEARTBEAT_URL_FAST"),
+    "slow_loop_weekly.yml": ("main_trainer.py", "HEARTBEAT_URL_SLOW"),
+    "shock_watch_hourly.yml": ("main_watch.py", "HEARTBEAT_URL_WATCH"),
 }
 
 
-@pytest.mark.parametrize(("workflow", "entrypoint"), sorted(HEARTBEAT_ENTRYPOINTS.items()))
-def test_loop_workflows_map_the_heartbeat_secret(workflow: str, entrypoint: str) -> None:
+@pytest.mark.parametrize(("workflow", "loop"), sorted(HEARTBEAT_ENTRYPOINTS.items()))
+def test_loop_workflows_map_the_heartbeat_secret(workflow: str, loop: tuple[str, str]) -> None:
+    entrypoint, secret = loop
     spec = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
     steps = [step for job in spec["jobs"].values() for step in job.get("steps", [])]
     run_step = next(s for s in steps if str(s.get("run", "")).endswith(entrypoint))
 
-    assert run_step.get("env", {}).get("HEARTBEAT_URL") == "${{ secrets.HEARTBEAT_URL }}"
+    assert run_step.get("env", {}).get(secret) == f"${{{{ secrets.{secret} }}}}"
 
 
-def test_env_example_ships_a_heartbeat_placeholder() -> None:
+def test_env_example_ships_a_heartbeat_placeholder_per_loop() -> None:
     lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
-    values = [line.split("=", 1)[1] for line in lines if line.startswith("HEARTBEAT_URL=")]
+    keys = sorted(line.split("=", 1)[0] for line in lines if line.startswith("HEARTBEAT_URL"))
+    values = [line.split("=", 1)[1] for line in lines if line.startswith("HEARTBEAT_URL")]
 
-    assert values == ["https://hc-ping.com/your-check-uuid"]
+    assert keys == ["HEARTBEAT_URL_FAST", "HEARTBEAT_URL_SLOW", "HEARTBEAT_URL_WATCH"]
+    assert all(value.startswith("https://hc-ping.com/your-") for value in values)
 
 
 def test_env_example_leaves_gh_token_empty() -> None:

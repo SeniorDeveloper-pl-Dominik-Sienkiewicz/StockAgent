@@ -24,6 +24,7 @@ from src.domain.reference_signal import (
     ReferenceTally,
     momentum_call,
     protocol_digest,
+    providers_with_every_symbol_failed,
     select_baseline,
     settle_call,
     tally_outcomes,
@@ -203,3 +204,29 @@ class TestTally:
         tally = tally_outcomes([ReferenceOutcome.EXPIRED])
 
         assert (tally.n, tally.rate) == (0, None)
+
+
+class TestFullyFailedProviders:
+    """D-18: dostawca, któremu padły WSZYSTKIE jego symbole, to awaria klucza albo
+    usługi — pojedynczy symbol to zwykły szum."""
+
+    ROUTED = {"Finnhub": ("AAPL", "MSFT"), "CoinGecko": ("BTC", "ETH")}
+
+    def test_a_provider_whose_every_symbol_failed_is_reported(self) -> None:
+        failed = providers_with_every_symbol_failed(self.ROUTED, {"AAPL", "MSFT", "BTC"})
+
+        assert failed == ("Finnhub",)
+
+    def test_a_partial_failure_is_not_reported(self) -> None:
+        assert providers_with_every_symbol_failed(self.ROUTED, {"AAPL", "BTC"}) == ()
+
+    def test_every_provider_failing_is_reported_in_routing_order(self) -> None:
+        failed = providers_with_every_symbol_failed(self.ROUTED, {"AAPL", "MSFT", "BTC", "ETH"})
+
+        assert failed == ("Finnhub", "CoinGecko")
+
+    def test_a_provider_without_symbols_never_counts_as_failed(self) -> None:
+        routed = {"Finnhub": (), "CoinGecko": ("BTC",)}
+
+        assert providers_with_every_symbol_failed(routed, {"BTC", "AAPL"}) == ("CoinGecko",)
+        assert providers_with_every_symbol_failed(routed, set()) == ()

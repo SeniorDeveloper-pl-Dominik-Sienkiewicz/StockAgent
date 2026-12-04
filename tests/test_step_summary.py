@@ -21,6 +21,7 @@ import main_watch
 from src.application.ports import RepositoryPort
 from src.application.quota_monitor import QuotaMonitor
 from src.application.report_builder import ReportContext
+from src.application.report_delivery import DeliveryOutcome
 from src.config import Settings
 from tests.settings_kwargs import NO_ENV_FILE
 
@@ -74,7 +75,7 @@ class TestFastLoopSummary:
         self, settings: Settings, mock_external_clients: None, mocker: Any, summary_file: Path
     ) -> None:
         _fast_loop_use_case(mocker)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         assert main_agent.main(settings) == 0
 
@@ -94,7 +95,7 @@ class TestFastLoopSummary:
     ) -> None:
         summary_file.write_text("previous step\n", encoding="utf-8")
         _fast_loop_use_case(mocker)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         main_agent.main(settings)
 
@@ -112,7 +113,7 @@ class TestFastLoopSummary:
     ) -> None:
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
         _fast_loop_use_case(mocker)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
         monkeypatch.chdir(tmp_path)
 
         assert main_agent.main(settings) == 0
@@ -131,7 +132,7 @@ class TestFastLoopSummary:
         # Katalog zamiast pliku → OSError przy otwarciu do dopisania.
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
         _fast_loop_use_case(mocker)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         with caplog.at_level(logging.WARNING, logger="main_agent"):
             assert main_agent.main(settings) == 0
@@ -143,7 +144,7 @@ class TestFastLoopSummary:
     ) -> None:
         _fast_loop_use_case(mocker)
         mocker.patch("main_agent.build_notifier", return_value=MagicMock())
-        mocker.patch("main_agent._dispatch_reports", return_value=False)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(False))
 
         main_agent.main(settings)
 
@@ -154,7 +155,7 @@ class TestFastLoopSummary:
     ) -> None:
         # notifications_enabled=false → NullNotifier: nic nie wychodzi, ale to nie awaria.
         _fast_loop_use_case(mocker)
-        mocker.patch("main_agent._dispatch_reports", return_value=True)
+        mocker.patch("main_agent._dispatch_reports", return_value=DeliveryOutcome(True))
 
         main_agent.main(settings)
 
@@ -162,10 +163,10 @@ class TestFastLoopSummary:
 
 
 class TestDispatchReportsDeliveryResult:
-    """`_dispatch_reports` zwraca, czy mail wyszedł — summary i `cycle_runs` go czytają."""
+    """`_dispatch_reports` zwraca wynik wysyłki; `delivered` czytają summary i `cycle_runs`."""
 
     @staticmethod
-    def _dispatch(settings: Settings, mocker: Any, notifier: MagicMock) -> bool:
+    def _dispatch(settings: Settings, mocker: Any, notifier: MagicMock) -> DeliveryOutcome:
         settings.messenger_digest_enabled = False
         settings.attestation_enabled = False
         settings.cycle_diff_enabled = False
@@ -191,13 +192,13 @@ class TestDispatchReportsDeliveryResult:
         )
 
     def test_sent_email_is_delivered(self, settings: Settings, mocker: Any) -> None:
-        assert self._dispatch(settings, mocker, MagicMock()) is True
+        assert self._dispatch(settings, mocker, MagicMock()).delivered is True
 
     def test_failed_email_is_not_delivered(self, settings: Settings, mocker: Any) -> None:
         notifier = MagicMock()
         notifier.send_report.side_effect = RuntimeError("Resend 503")
 
-        assert self._dispatch(settings, mocker, notifier) is False
+        assert self._dispatch(settings, mocker, notifier).delivered is False
 
     def test_report_that_never_got_built_is_not_delivered(
         self, settings: Settings, mocker: Any
@@ -208,7 +209,7 @@ class TestDispatchReportsDeliveryResult:
         settings.cycle_diff_enabled = False
         mocker.patch(f"{ASSEMBLY}.fetch_report_context", return_value=(None, [], [], [], []))
 
-        delivered = main_agent._dispatch_reports(
+        outcome = main_agent._dispatch_reports(
             results=[],
             started_at=datetime(2026, 10, 20, 5, 30, tzinfo=UTC),
             duration=1.0,
@@ -222,7 +223,7 @@ class TestDispatchReportsDeliveryResult:
             context=ReportContext(),
         )
 
-        assert delivered is False
+        assert outcome.delivered is False
 
 
 class TestWatchSummary:

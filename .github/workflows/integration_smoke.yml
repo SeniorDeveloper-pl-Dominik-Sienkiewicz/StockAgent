@@ -31,6 +31,13 @@ jobs:
     timeout-minutes: 10   # FinOps: twardy limit minut GHA
 
     steps:
+      - name: 🛡️ Harden runner (egress audit)
+        # BEZ-20: pierwszy krok joba z kluczami API. Wyłącznie `audit`: zbiera inwentarz hostów,
+        # niczego nie blokuje. Oczekiwane hosty do porównania z wynikiem: docs/running-locally.md.
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
       - name: 📥 Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,12 +72,31 @@ jobs:
           FRED_API_KEY:           ${{ secrets.SMOKE_FRED_API_KEY }}
         run: uv run --frozen --no-build --no-sync pytest -m integration
 
+      - name: 📮 Mail o porażce jobu
+        # NIEZ-23: porażka i timeout są inaczej ciche. Kanał smoke'a (CI-05), nie produkcyjny —
+        # alert idzie na adres SMOKE_DIGEST_TO_EMAIL, jak w jobie `provider-shapes`.
+        if: failure() || cancelled()
+        env:
+          RESEND_API_KEY:  ${{ secrets.SMOKE_RESEND_API_KEY }}
+          DIGEST_TO_EMAIL: ${{ secrets.SMOKE_DIGEST_TO_EMAIL }}
+          RUN_URL:         ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS:      ${{ job.status }}
+          WORKFLOW_NAME:   ${{ github.workflow }}
+        run: scripts/notify-failure.sh "$WORKFLOW_NAME"
+
   provider-shapes:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10   # FinOps: twardy limit minut GHA
 
     steps:
+      - name: 🛡️ Harden runner (egress audit)
+        # BEZ-20: pierwszy krok joba z kluczami API. Wyłącznie `audit`: zbiera inwentarz hostów,
+        # niczego nie blokuje. Oczekiwane hosty do porównania z wynikiem: docs/running-locally.md.
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
       - name: 📥 Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

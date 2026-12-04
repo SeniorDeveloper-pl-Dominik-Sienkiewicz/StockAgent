@@ -2073,11 +2073,12 @@ class SupabaseRepository(RepositoryPort, EvidenceSourcePort, TrainingDataPort):
 
     def read_rows(self, table: str, columns: Sequence[str]) -> list[dict[str, Any]]:
         """NIEZ-32 (`EvidenceSourcePort`): wszystkie wiersze `table`, tylko `columns`,
-        stronami po `id` (`_paginate`). Kolumna bez swojej migracji (42703) wypada
-        z selecta z WARNING-iem — kopia reszty kolumn i tak powstaje."""
+        stronami po pierwszej kolumnie — kluczu tabeli (`id`, w `paper_trades` `seq`,
+        WIA-59; `_paginate`). Kolumna bez swojej migracji (42703) wypada z selecta
+        z WARNING-iem — kopia reszty kolumn i tak powstaje."""
         remaining = list(columns)
         while remaining:
-            query = self._client.table(table).select(", ".join(remaining)).order("id")
+            query = self._client.table(table).select(", ".join(remaining)).order(columns[0])
             try:
                 return _paginate(query)
             except APIError as exc:
@@ -2840,6 +2841,31 @@ class SupabaseRepository(RepositoryPort, EvidenceSourcePort, TrainingDataPort):
         if not rows:
             return None
         return LedgerHead(seq=int(rows[0]["seq"]), row_hash=str(rows[0]["row_hash"]))
+
+    @_translates_api_errors
+    def get_open_paper_trade(self, prediction_id: str) -> PaperTradeEntry | None:
+        response = (
+            self._client.table(PAPER_TRADES_TABLE)
+            .select(_PAPER_TRADE_COLUMNS)
+            .eq("prediction_id", prediction_id)
+            .is_("exit_price", "null")
+            .limit(1)
+            .execute()
+        )
+        rows = _rows(response)
+        return _ledger_trade(rows[0]).row.entry if rows else None
+
+    @_translates_api_errors
+    def get_open_expired_paper_trades(self) -> list[PaperTradeEntry]:
+        # D-22: `!inner` łączy otwartą pozycję z jej predykcją (FK z 073) i zostawia tylko
+        # te z flagą WIA-49 — jedno zapytanie zamiast odczytu predykcji per pozycja.
+        query = (
+            self._client.table(PAPER_TRADES_TABLE)
+            .select(f"{_PAPER_TRADE_COLUMNS}, prediction_logs!inner(data_quality_flags)")
+            .is_("exit_price", "null")
+            .contains("prediction_logs.data_quality_flags", f'["{EXPIRED_UNVERIFIED_FLAG}"]')
+        )
+        return [_ledger_trade(row).row.entry for row in _paginate(query.order("seq"))]
 
     def expire_unverified_predictions(self, symbol: str, older_than_hours: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(hours=older_than_hours)

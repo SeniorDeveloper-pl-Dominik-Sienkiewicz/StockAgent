@@ -4,7 +4,8 @@ Kanał nie renderuje HTML maila, więc konsumujemy `plain_text` (subject + treś
 MAIL-20: wiadomość idzie w `parse_mode=HTML` — temat pogrubiony, a cała treść
 escapowana (`<`, `>`, `&`), bo nagłówki leadu pochodzą z rady i newsów.
 W odróżnieniu od `ResendNotifier` adapter NIE rzuca z `send_report` — złamany
-kanał push nie może zabić cyklu. Błąd 4xx/5xx/sieci → CRITICAL `QuotaAlert`.
+kanał push nie może zabić cyklu. Błąd 4xx/5xx/sieci → CRITICAL `QuotaAlert` i wynik
+`FAILED` (D-19), więc wołający wie, że push nie wyszedł.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import requests
 
 from src.application.ports import ReportNotifierPort
 from src.application.quota_monitor import QuotaMonitor
+from src.application.report_delivery import DeliveryStatus
 from src.domain.quota import QuotaAlert, QuotaSeverity
 from src.infrastructure.adapters._http import build_session
 
@@ -50,7 +52,7 @@ class TelegramNotifier(ReportNotifierPort):
 
     def send_report(
         self, subject: str, html_body: str, plain_text: str, *, silent: bool = False
-    ) -> None:
+    ) -> DeliveryStatus:
         # Kanał push konsumuje plain_text — HTML maila jest tu nieprzydatny.
         text = f"<b>{_escape(subject)}</b>\n\n{_escape(plain_text)}"
         url = f"{self._base_url}/bot{self._bot_token}/sendMessage"
@@ -77,7 +79,7 @@ class TelegramNotifier(ReportNotifierPort):
                 # (token / webhook), a logi repo są publiczne.
                 log_message=f"Telegram push failed (network): {type(exc).__name__}.",
             )
-            return
+            return DeliveryStatus.FAILED
 
         if response.status_code >= 400:
             self._emit_quota_alert(
@@ -94,9 +96,10 @@ class TelegramNotifier(ReportNotifierPort):
                     "delivered (bad token / chat_id / bot blocked)."
                 ),
             )
-            return
+            return DeliveryStatus.FAILED
 
         logger.info("Telegram: sent report to chat_id=%s", self._chat_id)
+        return DeliveryStatus.SENT
 
     def _emit_quota_alert(self, message: str, action: str, log_message: str) -> None:
         # MAIL-15: `message`/`action` idą do maila (po polsku), `log_message`

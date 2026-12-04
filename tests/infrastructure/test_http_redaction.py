@@ -110,6 +110,23 @@ class TestRedactSecrets:
 
         assert redact_secrets(f"count {short}", secret_values=[short, ""]) == f"count {short}"
 
+    def test_secret_url_path_is_redacted_on_its_own(self) -> None:
+        # urllib3 loguje ponowienie samą ścieżką, bez hosta — literał pełnego URL-a z
+        # `Settings` jej nie łapie, a UUID heartbeatu albo ścieżka webhooka to sekret.
+        heartbeat = "https://hc-ping.com/0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10"
+        webhook = "https://chat.example.com/hooks/abc123def456"
+        text = (
+            "Retrying (Retry(total=2)) after connection broken by 'timeout': "
+            "/0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10/fail and /hooks/abc123def456"
+        )
+
+        redacted = redact_secrets(text, secret_values=[heartbeat, webhook])
+
+        assert "0f3c9a1e-5b7d-4e2a-9c11-7d2f6b8e4a10" not in redacted
+        assert "abc123def456" not in redacted
+        assert "/fail" in redacted
+        assert redact_secrets("GET /a", secret_values=["https://example.com/a"]) == "GET /a"
+
     def test_leaves_text_without_secrets_untouched(self) -> None:
         text = "Finnhub returned no price for symbol 'AAPL' (has_change_field=True)."
 
