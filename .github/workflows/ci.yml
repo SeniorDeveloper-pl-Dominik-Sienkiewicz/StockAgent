@@ -29,7 +29,7 @@ jobs:
         # CI-25: jawna wersja uv w KAŻDYM workflowu (inaczej `latest` zależy od dnia runu).
         # Dependabot jej nie podbija — zmieniaj wszędzie naraz, pilnuje tego
         # tests/test_workflow_policy.py. Ta sama wersja jest w docs/running-locally.md.
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.22"
           enable-cache: true
@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: ⚡ Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.22"
 
@@ -146,7 +146,7 @@ jobs:
           python-version: '3.14'
 
       - name: ⚡ Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.22"
           enable-cache: true
@@ -195,7 +195,7 @@ jobs:
           python-version: '3.14'
 
       - name: ⚡ Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.22"
 
