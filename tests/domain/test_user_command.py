@@ -96,7 +96,7 @@ def test_longest_allowed_mute_is_accepted() -> None:
     ["²", "①", "٣", "１", "0", "-1", "+5", "abc", str(MAX_MUTE_DAYS + 1)],
 )
 def test_mute_days_outside_ascii_range_is_rejected_with_the_days_reason(days: str) -> None:
-    # `"²".isdigit()` is True but `int("²")` raises; `int("٣")` silently gives 3.
+    # `"²".isdigit()` to True, ale `int("²")` rzuca; `int("٣")` po cichu daje 3.
     unknown = parse_command(f"/mute NVDA {days}")
 
     assert isinstance(unknown, Unknown)
