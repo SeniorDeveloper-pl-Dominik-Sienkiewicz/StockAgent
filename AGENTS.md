@@ -207,6 +207,9 @@ są zwolnione.
   `AgentGraphDeps.llm_budget_spent`. Koszt tygodnia (FIN-26) liczy domena
   `summarize_weekly_cost` bez LLM i przed progiem próbki recapu; przy pominiętym recapie Slow
   Loop wysyła sam rachunek tygodnia (za `cost_ledger_enabled` i `cycle_runs_enabled`).
+  Pieniądze, także koszty LLM i limity USD, to `Decimal`/`NUMERIC` (reguła globalna); obecne
+  `float` w `finops.py`, `llm_budget.py` i `llm_calls.cost_usd DOUBLE PRECISION` to znany dług do
+  osobnej migracji, nie wzorzec (`.maister/docs/standards/data/schema.md`).
 - **Cold-start**: snapshot ceny (`price_snapshots`) zapisuje węzeł TERMINALNY każdego
   ukończonego cyklu — `save_node` albo `ignore_node` (`_persist_price_snapshot`), nie
   `check_price_node` — żeby następny cykl miał punkt odniesienia. Cykl padły w połowie
