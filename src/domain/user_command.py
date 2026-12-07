@@ -123,7 +123,7 @@ def _mute(text: str, args: list[str]) -> Command:
     if len(args) == 1:
         return Mute(symbol)
     days = args[1]
-    if not days.isdigit() or not 1 <= int(days) <= MAX_MUTE_DAYS:
+    if not (days.isascii() and days.isdecimal()) or not 1 <= int(days) <= MAX_MUTE_DAYS:
         return Unknown(text, _MUTE_DAYS)
     return Mute(symbol, int(days))
 
