@@ -10,7 +10,7 @@ każdy symbol z pamięci: najwcześniejsza PRZYSZŁA data raportu (reportDate >=
 i `days_until`. Zamiast ~39 zapytań na cykl jedno. Wynik nieudanej próby (sieć,
 wyczerpane klucze, odpowiedź bez kalendarza) też jest zapamiętany — kolejne symbole
 nie ponawiają zapytania, które właśnie zawiodło. `today` jest wstrzykiwalne dla
-deterministycznych testów — `date.today()` liczymy leniwie (przy wywołaniu).
+deterministycznych testów — datę UTC (`datetime.now(UTC).date()`) liczymy leniwie (przy wywołaniu).
 
 Opcjonalne źródło alpha — błędy są łapane wewnętrznie i dają `None`; adapter nigdy
 nie rzuca wyjątkiem.
@@ -90,7 +90,7 @@ class AlphaVantageEarningsAdapter(EarningsCalendarPort):
         self._lock = threading.Lock()
 
     def get_next_earnings(self, symbol: str) -> EarningsEvent | None:
-        today = self._today or date.today()
+        today = self._today or datetime.now(UTC).date()
         upcoming = [day for day in self._calendar(symbol).get(symbol.upper(), []) if day >= today]
         if not upcoming:
             return None

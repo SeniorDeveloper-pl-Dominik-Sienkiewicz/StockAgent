@@ -97,6 +97,17 @@ def _crypto_ignored() -> SymbolResult:
     )
 
 
+class TestDecimalFields:
+    @pytest.mark.parametrize("malformed", ["abc", "", [1], {"a": 1}])
+    def test_malformed_decimal_field_becomes_none(self, malformed: object) -> None:
+        raw = {"status": "ignored", "delta": malformed, "current_price": "180.50"}
+
+        result = to_symbol_result("NVDA", raw)
+
+        assert result.delta is None
+        assert result.current_price == Decimal("180.50")
+
+
 class TestCryptoSection:
     """Krypto musi być WIDOCZNE w raporcie jako osobna sekcja — także gdy
     cykl został zignorowany (ruch poniżej progu 5%). Wcześniej krypto ginęło

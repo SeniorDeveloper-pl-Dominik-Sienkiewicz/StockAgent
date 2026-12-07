@@ -6,11 +6,13 @@ realnej daty."""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, tzinfo
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.infrastructure.adapters import alpha_vantage_earnings
 from src.infrastructure.adapters.alpha_vantage_earnings import (
     AlphaVantageEarningsAdapter,
     NullEarningsCalendarAdapter,
@@ -136,6 +138,34 @@ def test_today_defaults_without_injection() -> None:
     adapter = AlphaVantageEarningsAdapter(api_key="KEY")
     # Brak wstrzyknięcia => today NIE jest zamrożone na starcie (liczone leniwie).
     assert adapter._today is None
+
+
+def test_default_today_is_the_utc_date_not_the_local_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 23:30 UTC 14 lipca to już 15 lipca w Warszawie: okno wyników liczymy od daty UTC.
+    utc_moment = datetime(2026, 7, 14, 23, 30, tzinfo=UTC)
+
+    class _UtcClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Any:
+            return utc_moment.astimezone(tz)
+
+    class _LocalCalendar(date):
+        @classmethod
+        def today(cls) -> Any:
+            return date(2026, 7, 15)
+
+    monkeypatch.setattr(alpha_vantage_earnings, "datetime", _UtcClock)
+    monkeypatch.setattr(alpha_vantage_earnings, "date", _LocalCalendar)
+    adapter = AlphaVantageEarningsAdapter(api_key="KEY")
+    with patch.object(adapter._session, "get") as mock_get:
+        mock_get.return_value = _mock_response(CSV_TWO_FUTURE)
+        event = adapter.get_next_earnings("AAPL")
+
+    assert event is not None
+    assert event.report_date == "2026-07-15"
+    assert event.days_until == 1
 
 
 def test_null_adapter_returns_none() -> None:

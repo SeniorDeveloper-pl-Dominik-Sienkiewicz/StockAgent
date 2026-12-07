@@ -89,3 +89,20 @@ def test_unknown_keeps_a_reason_for_the_reply() -> None:
 
 def test_longest_allowed_mute_is_accepted() -> None:
     assert parse_command(f"/mute NVDA {MAX_MUTE_DAYS}") == Mute(symbol="NVDA", days=MAX_MUTE_DAYS)
+
+
+@pytest.mark.parametrize(
+    "days",
+    ["²", "①", "٣", "１", "0", "-1", "+5", "abc", str(MAX_MUTE_DAYS + 1)],
+)
+def test_mute_days_outside_ascii_range_is_rejected_with_the_days_reason(days: str) -> None:
+    # `"²".isdigit()` to True, ale `int("²")` rzuca; `int("٣")` po cichu daje 3.
+    unknown = parse_command(f"/mute NVDA {days}")
+
+    assert isinstance(unknown, Unknown)
+    assert str(MAX_MUTE_DAYS) in unknown.reason
+
+
+@pytest.mark.parametrize("days", [1, MAX_MUTE_DAYS])
+def test_mute_days_at_the_boundaries_are_accepted(days: int) -> None:
+    assert parse_command(f"/mute NVDA {days}") == Mute(symbol="NVDA", days=days)

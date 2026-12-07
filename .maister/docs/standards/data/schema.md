@@ -22,7 +22,7 @@ On a table that takes writes during the deploy, build a new index online. In Pos
 A rule the data must always hold is also a database constraint: NOT NULL for required columns, a foreign key for each reference, CHECK for ranges, and UNIQUE for anything the code checks for uniqueness, since an exists-then-insert check races between two requests. Keep the check in code too, for clear errors. SQLite enforces foreign keys only with `PRAGMA foreign_keys = ON` on each connection.
 
 ### Types That Fit the Data
-Money is a decimal type or integer minor units, never a float, which cannot hold most cent amounts exactly. A point in time is a zoned timestamp (PostgreSQL `timestamptz`) or a UTC value, never local time without its zone.
+Money is a decimal type or integer minor units, never a float, which cannot hold most cent amounts exactly. This covers LLM costs and the USD budget caps too, and the global rule wins over the "deliberately `float`" comment in `src/domain/finops.py`: the current float costs (`finops.py`, `llm_budget.py`, `llm_calls.cost_usd DOUBLE PRECISION`) are known debt awaiting a separate migration task, and new code does not extend them. A point in time is a zoned timestamp (PostgreSQL `timestamptz`) or a UTC value, never local time without its zone.
 
 ### Delete Behaviour on Purpose
 Give each foreign key and ORM cascade a deliberate delete behaviour: CASCADE only for rows that mean nothing without the parent (an order's lines), RESTRICT or the default NO ACTION for references to records that stand alone (an order's customer), SET NULL for optional links.

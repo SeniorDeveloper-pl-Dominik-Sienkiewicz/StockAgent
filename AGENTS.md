@@ -207,6 +207,9 @@ są zwolnione.
   `AgentGraphDeps.llm_budget_spent`. Koszt tygodnia (FIN-26) liczy domena
   `summarize_weekly_cost` bez LLM i przed progiem próbki recapu; przy pominiętym recapie Slow
   Loop wysyła sam rachunek tygodnia (za `cost_ledger_enabled` i `cycle_runs_enabled`).
+  Pieniądze, także koszty LLM i limity USD, to `Decimal`/`NUMERIC` (reguła globalna); obecne
+  `float` w `finops.py`, `llm_budget.py` i `llm_calls.cost_usd DOUBLE PRECISION` to znany dług do
+  osobnej migracji, nie wzorzec (`.maister/docs/standards/data/schema.md`).
 - **Cold-start**: snapshot ceny (`price_snapshots`) zapisuje węzeł TERMINALNY każdego
   ukończonego cyklu — `save_node` albo `ignore_node` (`_persist_price_snapshot`), nie
   `check_price_node` — żeby następny cykl miał punkt odniesienia. Cykl padły w połowie
@@ -313,6 +316,8 @@ są zwolnione.
   nowa funkcja = `REVOKE EXECUTE ... FROM PUBLIC` i `GRANT EXECUTE ... TO service_role`
   w bloku `DO` z guardem `pg_roles`. Test emulacji ról w `test_migrations.py` pada,
   gdy któregoś brakuje; szczegóły w `docs/data-and-access.md`.
+  RLS bez polityk to zamierzony deny-all: tabele czyta i pisze wyłącznie serwer (`service_role`),
+  żadna rola klienta nie ma dozwolonej operacji, więc żadna polityka nie jest potrzebna.
 - Funkcja w `public` ma stały `search_path = public, extensions, pg_catalog` (070, 084, 085);
   migracja z `CREATE OR REPLACE` istniejącej funkcji powtarza `SET search_path`, bo zastąpienie
   go kasuje (082 zgubiła go przy `persona_vote_outcomes`).
