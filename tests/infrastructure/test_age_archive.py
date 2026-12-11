@@ -115,6 +115,27 @@ def test_output_without_a_mac_line_is_never_written(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_post_quantum_stanza_after_the_mac_line_does_not_count(tmp_path: Path) -> None:
+    # Stanza w treści szyfrogramu (po `---`) nie jest nagłówkiem: tylko klasyczny odbiorca.
+    forged = AGE_HEADER + b"\n-> X25519 c3RhbnphCg\nc3RhbnphCg\n--- mac\n-> mlkem768x25519 x\n"
+    archive = AgeEncryptedArchive(RECIPIENT, tmp_path, run=_FakeAge(stdout=forged))
+
+    with pytest.raises(AgeEncryptionError):
+        archive.store("evidence-2026-W43", FILES)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_recipient_with_surrounding_whitespace_reaches_age_trimmed(tmp_path: Path) -> None:
+    # Sekret wklejony z końcowym newline'em nie może trafić do argv `age` z białymi znakami.
+    fake = _FakeAge()
+
+    AgeEncryptedArchive(f"  {RECIPIENT}\n", tmp_path, run=fake).store("evidence-2026-W43", FILES)
+
+    ((args, _),) = fake.calls
+    assert args[-1] == RECIPIENT
+
+
 def test_missing_age_binary_writes_nothing(tmp_path: Path) -> None:
     def no_binary(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         raise FileNotFoundError(args[0])
