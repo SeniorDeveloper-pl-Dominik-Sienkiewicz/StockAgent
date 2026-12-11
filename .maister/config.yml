@@ -66,8 +66,8 @@ subagents:
 project:
   kind: data-pipeline  # web-app | service | daemon | cli | library | plugin | desktop | mobile | data-pipeline | infra
   runtime: "python 3.14"  # the language and its version, e.g. "node 20"
-  # deploy:  # none | local | container | kubernetes | serverless | package-registry | app-store
-  # exposure:  # local | internal | public
+  deploy: none  # none | local | container | kubernetes | serverless | package-registry | app-store
+  exposure: internal  # local | internal | public
   data: [postgres, object-storage, files]  # the stores it writes, e.g. [postgres, files]; [] for none
   scale: single-user  # single-user | team | multi-tenant
   ui: none  # none | web | tui | native

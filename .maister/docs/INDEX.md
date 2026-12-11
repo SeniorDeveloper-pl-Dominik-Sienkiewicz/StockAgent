@@ -32,7 +32,7 @@ How dependencies, the Python version and the quality tools are kept in step. Rea
 How failures are caught, reported and recovered from. Read in full before: user-facing and API error messages, catching exceptions, retrying calls, releasing resources.
 
 ### Minimal Implementation (`standards/global/minimal-implementation.md`)
-How much code a task should add and touch. Read in full before: adding an abstraction or option, a port for an outside dependency, changing code outside the task, leaving unused code or placeholders behind.
+How much code a task should add and touch. Read in full before: adding an abstraction, adapter or option, changing code outside the task, leaving unused code or placeholders behind.
 
 ### Project Rules (`standards/global/project-rules.md`)
 Where this repository's rules live and how its work is branched, merged and guarded. Read in full before: adding a rule for agents, branches and worktrees, merging, local runs that write or pay, a new entry point or guarded port method, a prediction recipe change, a new Settings field.
@@ -49,7 +49,7 @@ Where and how input is checked. Read in full before: input from requests, CLI ar
 How tests in this project are named, patched and counted. Read in full before: naming a test, grouping tests in a class, domain tests, patching in a test, reporting test counts.
 
 ### Test Writing (`standards/testing/test-writing.md`)
-How tests are written and what they cover. Read in full before: writing or changing a test, mocking dependencies or ports, building Settings in a test, choosing what to test, flaky or time-dependent tests, a failing test.
+How tests are written and what they cover. Read in full before: writing or changing a test, mocking dependencies, the database in tests, choosing what to test, flaky or time-dependent tests, a failing test.
 
 ## Standards: data
 
@@ -78,7 +78,13 @@ How scheduled and production workflows queue their database writes and report th
 ### GitHub Actions (`standards/infra/github-actions.md`)
 How GitHub Actions workflows are pinned, scoped and secured. Read in full before: adding or bumping an action or tool, workflow permissions, timeouts and concurrency, linting workflows and scripts, secrets in a job's environment, jobs that receive API keys.
 
+### Infrastructure as Code (`standards/infra/infrastructure.md`)
+How infrastructure changes are scoped and shown. Read in full before: IAM actions and resources, network ingress, storage access, applying, destroying or importing infrastructure.
+
 ## Standards: cli
 
 ### main_tools Subcommands (`standards/cli/main-tools.md`)
 How a one-off tool is added to `main_tools.py`. Read in full before: a new subcommand, its handler, exit codes, error output.
+
+### Command-Line Interface (`standards/cli/output.md`)
+How a command's output and prompts behave. Read in full before: writing to stdout or stderr, prompting for input, coloured output.
