@@ -103,6 +103,17 @@ def test_output_without_a_post_quantum_stanza_is_never_written(tmp_path: Path) -
     assert list(tmp_path.iterdir()) == []
 
 
+def test_output_without_a_mac_line_is_never_written(tmp_path: Path) -> None:
+    # Bez linii `---` nie da się wyznaczyć nagłówka, więc stanza nie jest sprawdzalna.
+    headerless_mac = AGE_HEADER + b"\n-> mlkem768x25519 c3RhbnphCg\nc3RhbnphCg\nciphertext"
+    archive = AgeEncryptedArchive(RECIPIENT, tmp_path, run=_FakeAge(stdout=headerless_mac))
+
+    with pytest.raises(AgeEncryptionError):
+        archive.store("evidence-2026-W43", FILES)
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_missing_age_binary_writes_nothing(tmp_path: Path) -> None:
     def no_binary(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         raise FileNotFoundError(args[0])
