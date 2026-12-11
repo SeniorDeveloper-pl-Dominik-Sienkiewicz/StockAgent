@@ -24,8 +24,11 @@ from src.application.ports import ArchiveReceipt, EvidenceArchivePort
 AGE_HEADER = b"age-encryption.org/v1"
 ARCHIVE_SUFFIX = ".tar.gz.age"
 AGE_TIMEOUT_S = 120
-# Odbiorca X25519 (bech32, „age1” + 58 znaków) albo klucz SSH, który age przyjmuje.
-_RECIPIENT = re.compile(r"^(age1[02-9ac-hj-np-z]{58}|ssh-(ed25519|rsa) \S+)$")
+PQ_STANZA = b"-> mlkem768x25519 "
+_MAC_LINE = b"\n--- "
+# Odbiorca hybrydowy ML-KEM-768 + X25519 (bech32, „age1pq1” + 1952 znaki danych —
+# długość z age 1.4.0). Klasyczny X25519 i klucze SSH są odrzucane.
+_RECIPIENT = re.compile(r"^age1pq1[02-9ac-hj-np-z]{1952}$")
 
 Runner = Callable[..., subprocess.CompletedProcess[bytes]]
 
@@ -67,7 +70,9 @@ class AgeEncryptedArchive(EvidenceArchivePort):
         run: Runner = subprocess.run,
     ) -> None:
         if not is_age_recipient(recipient):
-            raise ValueError("BACKUP_AGE_RECIPIENT is not an age recipient public key")
+            raise ValueError(
+                "BACKUP_AGE_RECIPIENT is not a post-quantum age recipient public key (age1pq1...)"
+            )
         self._recipient = recipient.strip()
         self._out_dir = out_dir
         self._binary = age_binary
@@ -96,4 +101,9 @@ class AgeEncryptedArchive(EvidenceArchivePort):
             raise AgeEncryptionError(f"age exited with code {completed.returncode}")
         if not completed.stdout.startswith(AGE_HEADER):
             raise AgeEncryptionError("age output has no age header — refusing to write it")
+        header, mac_line, _ = completed.stdout.partition(_MAC_LINE)
+        if not mac_line:
+            raise AgeEncryptionError("age output has no MAC line — refusing to write it")
+        if not any(line.startswith(PQ_STANZA) for line in header.split(b"\n")):
+            raise AgeEncryptionError("age output has no post-quantum stanza — refusing to write it")
         return completed.stdout

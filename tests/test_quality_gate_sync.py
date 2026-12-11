@@ -296,6 +296,20 @@ def test_ci_container_step_requires_docker() -> None:
     assert dict(container_steps[0].get("env") or {}).get("REQUIRE_DOCKER") == "1"
 
 
+def test_ci_unit_test_step_requires_age() -> None:
+    # NIEZ-32: bez `REQUIRE_AGE=1` brak `age` >= 1.4 daje skip round tripu i zielony krok,
+    # który niczego nie mówi o szyfrowaniu post-kwantowym (wzorzec CI-06).
+    steps = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["quality"]["steps"]
+    unit_steps = [
+        s
+        for s in steps
+        if _pytest_marker(str(s.get("run", ""))) == "not integration and not containers"
+    ]
+
+    assert len(unit_steps) == 1
+    assert dict(unit_steps[0].get("env") or {}).get("REQUIRE_AGE") == "1"
+
+
 # CI-03 (G68): próg coverage z gałęziami na src/domain z zapadką. Zmierzone 2026-10-24
 # na `main` + paczka F: 98,49% (4392 instrukcji, 1118 gałęzi), czyli próg 98. Bramka 80%
 # istniała tylko w SonarCloud i tylko z SONAR_TOKEN. Zapadka: próg tylko rośnie — podnieś
