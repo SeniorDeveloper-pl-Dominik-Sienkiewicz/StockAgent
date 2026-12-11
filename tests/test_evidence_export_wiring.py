@@ -325,6 +325,26 @@ def test_backup_directory_is_git_ignored() -> None:
     assert "/data/backup/" in ignored
 
 
+def _runbook_section(heading: str) -> str:
+    text = (ROOT / "docs" / "running-locally.md").read_text(encoding="utf-8")
+    return re.split(r"\n#{2,3} ", text.split(heading, 1)[1], maxsplit=1)[0]
+
+
+def test_restore_runbook_states_that_decrypting_needs_age_1_4() -> None:
+    section = _runbook_section("### Restoring the evidence backup (NIEZ-48)")
+
+    assert "age ≥ 1.4" in section
+    assert "age --decrypt -i" in section
+
+
+def test_backup_runbook_enables_the_post_quantum_recipient_from_the_key_file() -> None:
+    lines = (ROOT / "docs" / "running-locally.md").read_text(encoding="utf-8").splitlines()
+    paragraph = next(line for line in lines if line.startswith("**Evidence backup (NIEZ-32).**"))
+
+    assert "age1pq1" in paragraph
+    assert "age-keygen -y backup-key.txt | gh secret set BACKUP_AGE_RECIPIENT" in paragraph
+
+
 class _RecordingSource(EvidenceSourcePort):
     def __init__(self) -> None:
         self.requested: dict[str, tuple[str, ...]] = {}
