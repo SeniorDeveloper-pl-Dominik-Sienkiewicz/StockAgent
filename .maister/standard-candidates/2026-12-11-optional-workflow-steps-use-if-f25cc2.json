@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-11-optional-workflow-steps-use-if-f25cc2",
+  "label": "Optional workflow steps use if ! { …; }",
+  "line": "- A workflow step that must not fail its job wraps its && chain in `if ! { …; }; then …; fi`, never `A && B || C` and never a shell function — why: shellcheck SC2015 rejects `A && B || C`, and bash turns errexit off inside a function called from `if` or `||`, so a failed verify runs on into the next command, such as installing an unverified download; where: any optional download, verify or install in a `run:` block under .github/workflows/; shown by: the first actionlint run on the Slow Loop install step; caught by: shellcheck in lint-infra (the SC2015 form only)",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/infra/github-actions.md",
+  "guards": "security",
+  "caught_by": "shellcheck in lint-infra (SC2015 form only; the errexit-in-function form is not caught)",
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-11-pq-age-backups","date":"2026-12-11","evidence":"Group 2 (CI install): actionlint on the Slow Loop install step"}
+  ]
+}

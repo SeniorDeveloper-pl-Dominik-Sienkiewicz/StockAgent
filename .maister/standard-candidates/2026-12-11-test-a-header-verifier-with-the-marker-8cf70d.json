@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-11-test-a-header-verifier-with-the-marker-8cf70d",
+  "label": "Test a header verifier with the marker in the body",
+  "line": "- A test of a verifier for a third-party tool's output (an encryption or signature header) includes a case with the marker planted in the untrusted body, not only one with the marker absent — why: a verifier that searches the whole output instead of the header passes a test that only leaves the marker out, and then accepts output that is not what it claims, such as a backup that is not post-quantum encrypted; where: any adapter that validates a third-party tool's output, such as the backup encryption check or a signature or format check of a downloaded file; shown by: test_post_quantum_stanza_after_the_mac_line_does_not_count",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/testing/test-writing.md",
+  "guards": "security",
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-11-pq-age-backups","date":"2026-12-11","evidence":"Group 4 (test gaps): test_post_quantum_stanza_after_the_mac_line_does_not_count"}
+  ]
+}

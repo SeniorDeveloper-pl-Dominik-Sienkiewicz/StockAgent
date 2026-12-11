@@ -41,7 +41,7 @@ Dependencies point one way — `domain ← application ← infrastructure` — a
 Listed with interface and status in the [README Integrations table](../../../README.md#integrations): GitHub Actions and Releases, Finnhub, CoinGecko, Alpha Vantage, FRED, NBP, Anthropic, OpenAI, Supabase, Resend, Telegram, Slack; off by flag: SEC EDGAR, Reddit, Deribit, Sigstore Rekor, GitHub Pages.
 
 ## Database Schema
-SQL migrations in `supabase/migrations/NNN_name.sql` (001–085), applied only by the manual DB Migrate workflow. Every migration is tested on a real pgvector container (`tests/infrastructure/test_migrations.py`); tables and views are listed in [`docs/data-and-access.md`](../../../docs/data-and-access.md).
+SQL migrations in `supabase/migrations/NNN_name.sql` (001–086, 82 files, gaps at 066–069), applied only by the manual DB Migrate workflow. Every migration is tested on a real pgvector container (`tests/infrastructure/test_migrations.py`); tables and views are listed in [`docs/data-and-access.md`](../../../docs/data-and-access.md).
 
 ## Configuration
 Non-secret configuration — symbols, thresholds, flags, models, budgets — lives in the committed `config.toml`, validated by `Settings` (an unknown key fails at start). `.env` holds only secrets and the `DB_WRITES_ENABLED` and `PAID_CALLS_ENABLED` switches ([D-7](../../../docs/decisions.md), [`docs/configuration.md`](../../../docs/configuration.md)).

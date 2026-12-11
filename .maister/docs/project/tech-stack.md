@@ -6,7 +6,7 @@ This document describes the technology choices for StockAgent. Versions are the 
 ## Languages
 
 ### Python (3.14)
-- **Usage**: the only application language — about 71k lines across `src/` and `main_*.py`, and 382 test modules. SQL for the 81 Supabase migrations, Bash for `scripts/`, Jinja2 for the email section templates, TOML for configuration.
+- **Usage**: the only application language — about 71k lines across `src/` and `main_*.py`, and 384 test modules. SQL for the 82 Supabase migrations, Bash for `scripts/`, Jinja2 for the email section templates, TOML for configuration.
 - **Rationale**: `requires-python = ">=3.14,<3.15"`; only the minor version CI tests is allowed, and a new Python is a deliberate change of the bound, the lock and CI together (CI-28, [D-17](../../../docs/decisions.md)).
 - **Key Features Used**: strict typing with `NewType` value objects (`Ratio`, `Percent`), `Protocol` and ABC ports, dataclasses, `TypedDict` graph state.
 
@@ -16,7 +16,7 @@ This document describes the technology choices for StockAgent. Versions are the 
 None. The outputs are an HTML email, Telegram and Slack messages, and an optional static GitHub Pages scorecard and status page (both off).
 
 ### Backend
-- **LangGraph 1.2.20** — the Fast Loop's `StateGraph` (`src/application/agent_graph.py`). The RAG search is the project's own code on pgvector, without LangChain.
+- **LangGraph 1.2.22** — the Fast Loop's `StateGraph` (`src/application/agent_graph.py`). The RAG search is the project's own code on pgvector, without LangChain.
 - **Pydantic 2.14.3 and pydantic-settings** — `Settings`, validated from `config.toml` and `.env`.
 - **XGBoost 3.4.1, scikit-learn 1.9.1, pandas 3.1.1, NumPy 2.5.4** — the Slow Loop's shared model and its walk-forward gate.
 - **Jinja2 3.1.6** — email section templates.
@@ -53,14 +53,14 @@ The jobs themselves run as scheduled GitHub Actions workflows: `fast_loop_12h.ym
 ## Development Tools
 
 ### Linting & Formatting
-ruff 0.17.4 (`ruff check`, `ruff format --check`, RUF100), pre-commit hooks (ruff, `uv lock --check`, gitleaks, check-toml, check-yaml, persona validation).
+ruff 0.17.5 (`ruff check`, `ruff format --check`, RUF100), pre-commit hooks (ruff, `uv lock --check`, gitleaks, check-toml, check-yaml, persona validation).
 
 ### Type Checking
 mypy 2.4.1 in strict mode with the `pydantic.mypy` plugin, over `src/`, `main_*.py` and all of `tests/`; `ignore-without-code`, and ratchets on `# type: ignore[...]` and `cast(Any, …)`.
 
 ## Key Dependencies
 - `anthropic` 1.17.0 (<2) — the main analysis (`llm_provider = "anthropic"`, Claude Sonnet 4.6)
-- `openai` 3.46.0 (<4) — the advisory council (`gpt-5-mini`), embeddings and failover
+- `openai` 3.51.0 (<4) — the advisory council (`gpt-5-mini`), embeddings and failover
 - `httpx`, `requests` — HTTP adapters through `_http.build_session()` (per-host circuit breaker, 30 s default timeout)
 - `cryptography` — keyless signing of cycle roots for Sigstore Rekor (off)
 

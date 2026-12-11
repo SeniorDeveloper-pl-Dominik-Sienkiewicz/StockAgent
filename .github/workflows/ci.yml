@@ -53,6 +53,23 @@ jobs:
         # CI-15: `ignore-without-code` w [tool.mypy] odrzuca goły `# type: ignore`.
         run: uv run --frozen --no-build --no-sync mypy
 
+      - name: 🔐 Install age (post-quantum round trip)
+        # NIEZ-32: round trip z prawdziwym `age` (test_age_archive.py) wymaga age >= 1.4.
+        # Ta sama wersja i suma SHA-256 co w slow_loop_weekly.yml (pilnuje
+        # tests/test_evidence_export_wiring.py). Tu każdy błąd czerwieni krok.
+        id: install-age
+        env:
+          AGE_VERSION: "1.4.0"
+          AGE_SHA256: "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+        run: |
+          archive="$RUNNER_TEMP/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/age/age" --version
+
       - name: 🧪 Pytest (unit tests)
         # Integration tests (-m integration) wymagają prawdziwych kluczy API —
         # pomijane w CI. Testy kontenerowe uruchamiamy jawnie w następnym kroku.
@@ -62,6 +79,9 @@ jobs:
         # 98,49%). Próg tylko rośnie: ten sam numer w [tool.coverage.report].fail_under
         # w pyproject.toml, a stałą COVERAGE_RATCHET pilnuje tests/test_quality_gate_sync.py.
         # CI-16: raport JUnit dla podsumowania joba (krok „Test counts” niżej).
+        env:
+          # NIEZ-32: brak age >= 1.4 = porażka round tripu, nie zielony skip (wzorzec CI-06).
+          REQUIRE_AGE: "1"
         run: >-
           uv run --frozen --no-build --no-sync pytest -m "not integration and not containers"
           --cov=src/domain --cov-branch --cov-fail-under=98

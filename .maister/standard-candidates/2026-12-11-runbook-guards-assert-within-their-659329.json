@@ -1,0 +1,15 @@
+{
+  "id": "2026-12-11-runbook-guards-assert-within-their-659329",
+  "label": "Runbook guards assert within their section",
+  "line": "- A test that pins a step of a runbook asserts within the section that holds the step, not over the whole file — why: the same command quoted elsewhere in the document satisfies a whole-file assertion even after the step itself is removed or changed; where: tests that read docs/running-locally.md or any other runbook a test pins (the restore drill, setup steps); shown by: the restore guard and its `_runbook_section` helper",
+  "action": "new",
+  "extends": null,
+  "destination": ".maister/docs/standards/testing/test-writing.md",
+  "guards": null,
+  "caught_by": null,
+  "state": "open",
+  "closed": null,
+  "seen_in": [
+    {"run":"development/2026-12-11-pq-age-backups","date":"2026-12-11","evidence":"Group 3 (docs): restore guard"}
+  ]
+}
