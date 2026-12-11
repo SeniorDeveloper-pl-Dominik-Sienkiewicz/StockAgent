@@ -4,7 +4,7 @@
 StockAgent is an educational proof of concept, not investment advice: a Python and LangGraph agent that analyses a fixed watchlist of US stocks, ETFs and crypto on scheduled GitHub Actions runs, scores every past prediction against the realised price, and sends its owner a Polish-language report email with its own running hit rate.
 
 ## Current State
-- **Age**: about 6.5 months (first commit 2026-05-13, last on `main` 2026-11-23)
+- **Age**: about 7 months (first commit 2026-05-13, last on `main` 2026-12-07)
 - **Status**: active. The daily run paused on 2026-08-17 and resumed on 2026-10-23 on a new, empty Supabase database ([D-6](../../../docs/decisions.md)); the open resume steps are at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md)
 - **Users**: one owner. One report recipient, one Telegram chat; the subscriber fan-out exists behind `subscriptions_enabled`, which stays off ([README, Non-goals](../../../README.md#non-goals))
 - **Team**: solo project, one maintainer (dependabot is the only other commit author)
