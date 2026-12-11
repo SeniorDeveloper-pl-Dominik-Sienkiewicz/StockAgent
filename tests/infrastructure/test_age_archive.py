@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import tarfile
@@ -23,7 +24,12 @@ from src.infrastructure.adapters.age_archive import (
     is_age_recipient,
 )
 
-RECIPIENT = "age1" + "q" * 58
+# Prawdziwy klucz publiczny ML-KEM-768 + X25519 z `age-keygen` 1.4 (tożsamość wyrzucona).
+RECIPIENT = (
+    (Path(__file__).parents[1] / "fixtures" / "age" / "pq-recipient.txt").read_text().strip()
+)
+X25519_RECIPIENT = "age1" + "q" * 58
+PQ_HEADER = AGE_HEADER + b"\n-> mlkem768x25519 c3RhbnphCg\nc3RhbnphCg\n--- mac\n"
 FILES = {"prediction_logs.csv": b"id,symbol\np1,NVDA\n", "manifest.json": b"{}"}
 
 
@@ -35,7 +41,7 @@ class _FakeAge:
 
     def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         self.calls.append((args, kwargs["input"]))
-        stdout = self._stdout if self._stdout is not None else AGE_HEADER + b"\nciphertext"
+        stdout = self._stdout if self._stdout is not None else PQ_HEADER + b"ciphertext"
         return subprocess.CompletedProcess(args, self._returncode, stdout=stdout, stderr=b"")
 
 
@@ -86,6 +92,17 @@ def test_output_that_is_not_an_age_file_is_never_written(tmp_path: Path) -> None
     assert list(tmp_path.iterdir()) == []
 
 
+def test_output_without_a_post_quantum_stanza_is_never_written(tmp_path: Path) -> None:
+    # HU-03: plik age z samym stanza X25519 to archiwum do odszyfrowania po CRQC — nie zapisujemy.
+    classical = AGE_HEADER + b"\n-> X25519 c3RhbnphCg\nc3RhbnphCg\n--- mac\nciphertext"
+    archive = AgeEncryptedArchive(RECIPIENT, tmp_path, run=_FakeAge(stdout=classical))
+
+    with pytest.raises(AgeEncryptionError):
+        archive.store("evidence-2026-W43", FILES)
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_missing_age_binary_writes_nothing(tmp_path: Path) -> None:
     def no_binary(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         raise FileNotFoundError(args[0])
@@ -100,7 +117,11 @@ def test_missing_age_binary_writes_nothing(tmp_path: Path) -> None:
     ("value", "expected"),
     [
         (RECIPIENT, True),
-        ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG", True),
+        (f"  {RECIPIENT}\n", True),
+        (RECIPIENT[:-1], False),
+        (RECIPIENT.upper(), False),
+        (X25519_RECIPIENT, False),
+        ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG", False),
         ("age1replace-with-your-age-public-key", False),
         ("", False),
         ("AGE-SECRET-KEY-1QQQ", False),
@@ -115,10 +136,20 @@ def test_invalid_recipient_is_rejected_before_any_work(tmp_path: Path) -> None:
         AgeEncryptedArchive("AGE-SECRET-KEY-1QQQ", tmp_path, run=_FakeAge())
 
 
-@pytest.mark.skipif(shutil.which("age-keygen") is None, reason="age not installed")
+def _age_version() -> tuple[int, ...] | None:
+    if shutil.which("age-keygen") is None or shutil.which("age") is None:
+        return None
+    raw = subprocess.run(["age", "--version"], check=True, capture_output=True, text=True).stdout
+    match = re.match(r"v?(\d+)\.(\d+)", raw.strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+@pytest.mark.skipif(
+    (_age_version() or (0,)) < (1, 4), reason="age >= 1.4 (odbiorcy post-kwantowi) niedostępny"
+)
 def test_round_trip_with_the_real_age_binary(tmp_path: Path) -> None:
     identity = tmp_path / "key.txt"
-    subprocess.run(["age-keygen", "-o", str(identity)], check=True, capture_output=True)
+    subprocess.run(["age-keygen", "-pq", "-o", str(identity)], check=True, capture_output=True)
     recipient = next(
         line.split(": ", 1)[1]
         for line in identity.read_text().splitlines()
@@ -127,6 +158,8 @@ def test_round_trip_with_the_real_age_binary(tmp_path: Path) -> None:
     out = tmp_path / "out"
 
     receipt = AgeEncryptedArchive(recipient, out).store("evidence-2026-W43", FILES)
+
+    assert b"\n-> mlkem768x25519 " in Path(receipt.path).read_bytes()[:256]
 
     plaintext = subprocess.run(
         ["age", "--decrypt", "-i", str(identity), receipt.path], check=True, capture_output=True
