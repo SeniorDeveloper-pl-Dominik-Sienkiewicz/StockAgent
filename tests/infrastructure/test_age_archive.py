@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -156,7 +157,8 @@ def _age_version() -> tuple[int, ...] | None:
 
 
 @pytest.mark.skipif(
-    (_age_version() or (0,)) < (1, 4), reason="age >= 1.4 (odbiorcy post-kwantowi) niedostępny"
+    (_age_version() or (0,)) < (1, 4) and os.environ.get("REQUIRE_AGE") != "1",
+    reason="age >= 1.4 (odbiorcy post-kwantowi) niedostępny; REQUIRE_AGE=1 robi z tego porażkę",
 )
 def test_round_trip_with_the_real_age_binary(tmp_path: Path) -> None:
     identity = tmp_path / "key.txt"

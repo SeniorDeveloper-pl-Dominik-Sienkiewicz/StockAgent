@@ -71,14 +71,28 @@ jobs:
 
       - name: 🔐 Install age (evidence backup)
         # NIEZ-32: kopia tabel dowodowych jest szyfrowana `age` kluczem odbiorcy przed
-        # zapisem. Bez sekretu krok nic nie instaluje, a trener pomija kopię z WARNING-iem.
-        # Awaria apt nie może zablokować treningu — kopia wtedy po prostu nie powstaje.
-        continue-on-error: true
+        # zapisem. Binarka z wydania FiloSottile/age, przypięta wersją i sumą SHA-256
+        # (ubuntu-latest ma w apt age bez odbiorców post-kwantowych). Podbicie: obie wartości
+        # naraz, tu i w ci.yml. Bez sekretu krok nic nie pobiera. Awaria pobrania albo zła
+        # suma nie blokuje treningu: łańcuch `&&` urywa się przed rozpakowaniem i $GITHUB_PATH
+        # (bez funkcji powłoki — w niej bash wyłącza errexit), krok kończy się 0 z adnotacją,
+        # a brak kopii czerwieni job krokiem `backup-check`.
+        id: install-age
         env:
+          AGE_VERSION: "1.4.0"
+          AGE_SHA256: "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
           BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
         run: |
           if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            archive="$RUNNER_TEMP/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+            if ! { curl -fsSL --retry 3 -o "$archive" \
+                "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz" &&
+              echo "${AGE_SHA256}  $archive" | sha256sum --check --strict &&
+              tar -xzf "$archive" -C "$RUNNER_TEMP" &&
+              echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH" &&
+              "$RUNNER_TEMP/age/age" --version; }; then
+              echo "::error title=Evidence backup::age ${AGE_VERSION} install failed — no evidence backup this run"
+            fi
           else
             echo "BACKUP_AGE_RECIPIENT not set — evidence backup skipped"
           fi
@@ -147,6 +161,22 @@ jobs:
             data/models/price_predictor_direction.ubj
           retention-days: 1
           if-no-files-found: ignore
+
+      - name: 🔐 Check the evidence backup
+        # NIEZ-32: z ustawionym sekretem brak szyfrogramu (awaria instalacji, zły odbiorca,
+        # błąd eksportu) czerwieni job i wysyła mail o porażce. Trener zostaje przy exit 0.
+        id: backup-check
+        if: ${{ !cancelled() }}
+        env:
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
+            set -- data/backup/*.age
+            if [ ! -e "$1" ]; then
+              echo "::error title=Evidence backup::BACKUP_AGE_RECIPIENT is set but no data/backup/*.age was written"
+              exit 1
+            fi
+          fi
 
       - name: 📮 Mail o porażce jobu
         # NIEZ-23: GitHub mailuje o porażce crona tylko autora ostatniej zmiany crona,
