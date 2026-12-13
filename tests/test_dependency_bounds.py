@@ -151,3 +151,20 @@ def test_supabase_and_postgrest_cap_major_below_v3() -> None:
             f"{package} bez górnej granicy `<3` pozwala na pre-release/major 3.x: "
             f"{requirements[package]!r}"
         )
+
+
+def _requirement_name(requirement: str) -> str:
+    match = _NAME.match(requirement.strip())
+    assert match is not None, f"nieczytelny wpis zależności: {requirement!r}"
+    return _normalize(match.group(0))
+
+
+def test_httpx_caps_minor_below_0_29() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    core_httpx = _core_requirements()["httpx"]
+    dev_httpx = next(
+        req for req in pyproject["dependency-groups"]["dev"] if _requirement_name(req) == "httpx"
+    )
+
+    assert "<0.29" in core_httpx, f"dependencies.httpx bez `<0.29`: {core_httpx!r}"
+    assert "<0.29" in dev_httpx, f"dependency-groups.dev.httpx bez `<0.29`: {dev_httpx!r}"
