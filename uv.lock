@@ -1652,7 +1652,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=1.13,<2" },
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.13,<2" },
     { name = "cryptography", specifier = ">=50" },
-    { name = "httpx", specifier = ">=0.26" },
+    { name = "httpx", specifier = ">=0.26,<0.29" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "langgraph", specifier = ">=1.2,<2" },
     { name = "numpy", specifier = ">=2.0" },
@@ -1673,7 +1673,7 @@ provides-extras = ["anthropic"]
 [package.metadata.requires-dev]
 dev = [
     { name = "docker", specifier = ">=7.1.0" },
-    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "httpx", specifier = ">=0.28.1,<0.29" },
     { name = "httpx2", specifier = ">=2.0" },
     { name = "hypothesis", specifier = "==6.170.23" },
     { name = "jsonschema", specifier = ">=4.26.0" },
