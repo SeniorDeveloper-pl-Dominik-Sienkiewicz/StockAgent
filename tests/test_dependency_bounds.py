@@ -127,3 +127,27 @@ def test_requires_python_promises_only_the_tested_minor() -> None:
     assert project["requires-python"] == f">={major}.{minor},<{major}.{minor + 1}", (
         f"requires-python = {project['requires-python']!r}, a CI testuje tylko Pythona {tested}"
     )
+
+
+_PRE_RELEASE = re.compile(r"(?:a|b|rc|dev)\d+")
+
+
+def test_core_dependencies_are_not_locked_to_prereleases() -> None:
+    locked = _locked_versions()
+    prereleases = {
+        name: locked[name] for name in _core_requirements() if _PRE_RELEASE.search(locked[name])
+    }
+
+    assert prereleases == {}, (
+        f"zależności rdzeniowe przypięte do pre-release w uv.lock: {prereleases}"
+    )
+
+
+def test_supabase_and_postgrest_cap_major_below_v3() -> None:
+    requirements = _core_requirements()
+
+    for package in ("supabase", "postgrest"):
+        assert "<3" in requirements[package], (
+            f"{package} bez górnej granicy `<3` pozwala na pre-release/major 3.x: "
+            f"{requirements[package]!r}"
+        )

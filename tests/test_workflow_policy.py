@@ -12,10 +12,12 @@ oraz strażnik polityk każdego workflowu (CI-10, CI-25).
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 import shlex
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +167,20 @@ def test_dependabot_never_proposes_a_new_major_of_an_llm_sdk() -> None:
     }
 
     assert {"anthropic", "openai"} <= ignored_majors, sorted(ignored_majors)
+
+
+def test_dependabot_never_proposes_a_new_major_of_supabase_or_postgrest() -> None:
+    """Major 3.x supabase/postgrest (w tym pre-release 3.0.0a1) usuwa `create_client`
+    i zrywa adaptery DB — migracja majora musi być świadoma, nie z grupy `*`."""
+    spec = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+    uv = next(update for update in spec["updates"] if update["package-ecosystem"] == "uv")
+    ignored_majors = {
+        rule["dependency-name"]
+        for rule in uv.get("ignore") or []
+        if "version-update:semver-major" in rule.get("update-types", [])
+    }
+
+    assert {"supabase", "postgrest"} <= ignored_majors, sorted(ignored_majors)
 
 
 # NIEZ-27: ręczne DB Migrate w trakcie cyklu (022 robi DROP i CREATE ml_feature_store)
@@ -843,6 +859,21 @@ def test_dependency_audit_scans_the_lockfile_with_a_verified_binary() -> None:
     assert re.search(r"osv-scanner\S*\s+scan\s+source\s+--lockfile\s+uv\.lock\b", runs), runs
     assert "sha256sum --check --strict" in runs, "binarka osv-scanner bez sprawdzenia sumy"
     assert '>> "$GITHUB_STEP_SUMMARY"' in runs, "wynik skanu poza podsumowaniem joba"
+
+
+def test_osv_scanner_ignores_have_expiry_and_reason() -> None:
+    config_path = ROOT / "osv-scanner.toml"
+    if not config_path.exists():
+        return
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    ignored = config.get("IgnoredVulns") or []
+    assert ignored, "osv-scanner.toml istnieje, ale nie definiuje IgnoredVulns"
+    for entry in ignored:
+        assert isinstance(entry.get("id"), str) and entry["id"].strip(), entry
+        assert isinstance(entry.get("reason"), str) and entry["reason"].strip(), entry
+        assert isinstance(entry.get("ignoreUntil"), dt.date), (
+            f"wyciszenie {entry.get('id')} bez konkretnej daty wygaśnięcia ignoreUntil: {entry}"
+        )
 
 
 # CI-23: narzędzie z PyPI uruchamiane przez `uvx` (actionlint, zizmor, shellcheck, mutmut)
