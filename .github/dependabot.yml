@@ -27,12 +27,17 @@ updates:
       prefix: build
     cooldown:
       default-days: 14
-    # Nowy major SDK LLM zmienia API adapterów (anthropic 2.x wysyła API `2026-10-21`, które
-    # odrzuca `temperature`) — migrujemy go świadomie, a grupa `*` przemyciłaby go w PR-ze.
+    # Nowy major SDK LLM i Supabase/PostgREST zmienia API adapterów (anthropic 2.x wysyła
+    # API `2026-10-21` bez `temperature`; supabase 3.0.0a1 usuwa `create_client`) —
+    # migrujemy je świadomie, a grupa `*` przemyciłaby je w PR-ze.
     ignore:
       - dependency-name: anthropic
         update-types: ["version-update:semver-major"]
       - dependency-name: openai
+        update-types: ["version-update:semver-major"]
+      - dependency-name: supabase
+        update-types: ["version-update:semver-major"]
+      - dependency-name: postgrest
         update-types: ["version-update:semver-major"]
     groups:
       python-deps:

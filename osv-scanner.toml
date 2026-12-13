@@ -1,0 +1,18 @@
+# Tymczasowe wyciszenie znanych podatności w orjson (zależność przechodnia langgraph-sdk).
+# Na dzień 2026-12-13 wszystkie trzy advisory obejmują również najnowsze wydanie orjson 3.13.0
+# (`last_affected: 3.13.0`), więc upstream nie wydał jeszcze łatki. Wyciszenie wygasa po 30 dniach.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+ignoreUntil = 2027-01-12
+reason = "orjson (zależność przechodnia langgraph-sdk) bez łatki w upstreamie (dotyczy <=3.13.0); ponowna weryfikacja po 30 dniach."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+ignoreUntil = 2027-01-12
+reason = "orjson (zależność przechodnia langgraph-sdk) bez łatki w upstreamie (dotyczy <=3.13.0); ponowna weryfikacja po 30 dniach."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+ignoreUntil = 2027-01-12
+reason = "orjson (zależność przechodnia langgraph-sdk) bez łatki w upstreamie (dotyczy <=3.13.0); ponowna weryfikacja po 30 dniach."
