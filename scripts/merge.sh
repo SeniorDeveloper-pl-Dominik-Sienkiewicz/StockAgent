@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# merge.sh — safely integrate a worktree feature branch, then clean it up.
+# merge.sh — integrate an already synchronized worktree feature branch, then clean it up.
 #
 # CANON: this file lives in Platform/templates/merge.sh — do not edit per-repo copies;
 # edit here and re-sync to each consumer's scripts/ dir (see templates/README.md).
@@ -8,21 +8,31 @@
 # Usage:
 #   merge.sh <branch> <message> [options]
 #
-# Given a local feature branch, this script operates on the primary working tree:
-#   1. validates both branches, worktrees, and remote freshness,
-#   2. merges <branch> into the target (default: main) with --no-ff,
-#   3. removes the feature worktree,
-#   4. atomically deletes the feature branch if its tip did not move.
+# Contract: before handing a branch off, the agent has merged the current target into it,
+# resolved every conflict, re-run the checks, pushed it and run this script with --dry-run
+# from the primary checkout. The owner's run then only fast-checks and records the merge.
 #
-# It refuses before merging when the primary or source worktree is unsafe to touch,
-# the target is not a local branch, origin/<target> is ahead or diverged, another
+# Given a local feature branch, this script operates on the primary working tree:
+#   1. validates both branches, the worktrees and the freshness of origin/<target>,
+#   2. checks that <branch> already contains the tip of <target> and that no GitHub check of
+#      its tip failed or is still running,
+#   3. merges <branch> into <target> (default: main) with --no-ff,
+#   4. removes the feature worktree,
+#   5. atomically deletes the feature branch if its tip did not move.
+#
+# It refuses before merging when the primary working tree is dirty, the source worktree
+# holds files that are not regenerable build output, the target is not a local branch,
+# origin/<target> is ahead or diverged, the branch does not contain the target's tip (ask
+# the agent to sync it), a GitHub check of the branch's tip failed or is unfinished, another
 # merge helper is running, or the source is protected (main/master/develop/release/**).
 #
-# "Unsafe to touch" excludes regenerable build output (build/, node_modules/, .gradle/,
-# .kotlin/, … — see REGENERABLE_IGNORED_RE). Those are ignored paths that a rebuild recreates, so
-# they are removed with the worktree and reported, never treated as work to preserve.
-# Every other ignored file — .env.local, credentials, anything irreplaceable — still
-# blocks until you pass --discard-worktree-changes.
+# The GitHub checks are read with gh. When they cannot be read (no gh, no sign-in, a tip that is
+# not pushed) or the tip has none (no pull request), the script warns and continues.
+#
+# Regenerable build output (build/, node_modules/, .gradle/, .kotlin/, … — see
+# REGENERABLE_IGNORED_RE) is removed with the worktree and reported. Every other ignored
+# file — .env.local, credentials, anything irreplaceable — blocks until you pass
+# --discard-worktree-changes.
 #
 # Arguments:
 #   <branch>          local feature branch to merge and delete (required)
@@ -32,18 +42,13 @@
 #   --into <target>                 local target branch (default: main)
 #   --discard-worktree-changes      discard uncommitted, untracked, and ignored source files
 #                                   after a successful merge
-#   --force, -f                     deprecated alias for --discard-worktree-changes
-#   --offline                       skip fetch and origin/<target> freshness validation
+#   --offline                       skip fetch, origin/<target> freshness and GitHub check validation
+#   --ignore-ci                     merge although a check failed or is unfinished
 #   --dry-run                       validate and print the planned actions without changing HEAD,
-#                                   local branches, the index, or worktrees (fetch may still run)
+#                                   local branches, the index, or worktrees (fetch may still run);
+#                                   unfinished checks are reported, not refused
 #   --                              treat all remaining arguments as positional
 #   -h, --help                      show this header
-#
-# Warnings:
-#   When the source carries commits whose changes are already on the target (the same patch id,
-#   for example a cherry-pick that reached the target another way), the script lists them and
-#   prints the rebase that drops the copies. It still merges and keeps the exit code: picking a
-#   hotfix onto the target and merging its branch later is a legitimate flow.
 #
 # Outcome:
 #   A successful run ends with a green "✓" line; every failure ends with a red "✗" line.
@@ -59,8 +64,9 @@ set -euo pipefail
 TARGET="main"
 DISCARD_WORKTREE_CHANGES=0
 OFFLINE=0
+IGNORE_CI=0
+CI_PENDING=0
 DRY_RUN=0
-LEGACY_FORCE=0
 BRANCH=""
 MESSAGE=""
 MSG_SET=0
@@ -68,31 +74,20 @@ PARSE_OPTIONS=1
 LOCK_HELD=0
 LOCK_DIR=""
 
-# Ignored paths that a rebuild recreates. The worktree guard must distinguish these from
-# irreplaceable local data: a lint or build run inside the worktree is MANDATORY in this
-# workflow, so treating its output as "work to preserve" made the guard fire on every
-# single handoff and trained callers to pass --discard-worktree-changes reflexively —
-# which is precisely how a real .env.local eventually gets discarded unread.
-#
-# Matched per path segment against `git status --porcelain --ignored=matching` lines, so
-# `backend/build/`, `frontend/node_modules/` and `gradle/x/build/libs/a.jar` all qualify.
-# Keep this list conservative: anything absent from it keeps blocking, which is the safe
-# direction to be wrong in.
+# Ignored paths that a rebuild recreates. A lint or build run inside the worktree is part of
+# every handoff, so treating its output as work to preserve would block every merge and train
+# callers to pass --discard-worktree-changes reflexively — which is how a real .env.local gets
+# discarded unread. Matched per path segment against `git status --porcelain --ignored=matching`
+# lines. Keep the list conservative: anything absent from it keeps blocking.
 REGENERABLE_IGNORED_RE='^!! (.*/)?((build|dist|target|bin|node_modules|coverage|test-results|playwright-report|__pycache__|\.gradle|\.kotlin|\.next|\.turbo|\.venv|\.pytest_cache)(/.*)?|tsconfig\.tsbuildinfo)$'
 
 # Status lines that must block the merge: everything except regenerable build output.
-# Tracked modifications and untracked non-ignored files are never filtered.
 blocking_status() {
   [ -n "$1" ] || return 0
   printf '%s\n' "$1" | grep -Ev "$REGENERABLE_IGNORED_RE" || true
 }
 
-# Outcome marks. The glyph is always emitted so captured output stays greppable;
-# colour is added only for an interactive stream. NO_COLOR suppresses colour entirely
-# and wins over FORCE_COLOR, which exists so the coloured path stays testable off a TTY.
-#
-# The two -t probes must run here, in the main shell: inside a command substitution
-# stdout is a pipe, so `[ -t 1 ]` would be false no matter what the caller's stream is.
+# The -t probes must run in the main shell: inside a command substitution stdout is a pipe.
 STDOUT_COLOUR=0
 STDERR_COLOUR=0
 if [ -z "${NO_COLOR:-}" ]; then
@@ -118,7 +113,7 @@ OK_MARK="$(mark "✓" 32 "$STDOUT_COLOUR")"
 FAIL_MARK="$(mark "✗" 31 "$STDERR_COLOUR")"
 
 usage() {
-  echo "usage: merge.sh <branch> <message> [--into <target>] [--discard-worktree-changes] [--offline] [--dry-run]" >&2
+  echo "usage: merge.sh <branch> <message> [--into <target>] [--discard-worktree-changes] [--offline] [--ignore-ci] [--dry-run]" >&2
 }
 
 usage_error() {
@@ -132,6 +127,40 @@ die() {
   exit 1
 }
 
+# Reads the latest GitHub check runs of the branch's tip. An unreadable answer only warns: the
+# check must not stop a merge in a repository without Actions or on a machine without gh.
+validate_ci() {
+  local runs failed pending
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "warning: gh is not installed; the CI of '$BRANCH' was not checked" >&2
+    return 0
+  fi
+  if ! runs="$(gh api --paginate "repos/{owner}/{repo}/commits/$SOURCE_OID/check-runs?per_page=100" \
+    --jq '.check_runs[] | "\(if .status == "completed" then .conclusion else "unfinished" end)\t\(.name)"' 2>/dev/null)"; then
+    echo "warning: cannot read the GitHub checks of $SOURCE_OID (not pushed, or gh is not signed in); the CI of '$BRANCH' was not checked" >&2
+    return 0
+  fi
+  if [ -z "$runs" ]; then
+    echo "warning: GitHub has no checks for the tip of '$BRANCH'; CI that runs on pull requests needs one" >&2
+    return 0
+  fi
+  failed="$(printf '%s\n' "$runs" | grep -Ev '^(success|neutral|skipped|unfinished)'$'\t' || true)"
+  pending="$(printf '%s\n' "$runs" | grep '^unfinished'$'\t' || true)"
+  if [ -n "$failed" ]; then
+    echo "failed GitHub checks of '$BRANCH':" >&2
+    printf '%s\n' "$failed" | sed 's/^/   /' >&2
+    die "CI of '$BRANCH' is red; fix it, or explicitly use --ignore-ci"
+  fi
+  if [ -n "$pending" ]; then
+    echo "unfinished GitHub checks of '$BRANCH':" >&2
+    printf '%s\n' "$pending" | sed 's/^/   /' >&2
+    [ "$DRY_RUN" -eq 1 ] || die "CI of '$BRANCH' has not finished; wait for it, or explicitly use --ignore-ci"
+    CI_PENDING=1
+    return 0
+  fi
+  echo ">> every GitHub check of '$BRANCH' passed"
+}
+
 cleanup_lock() {
   if [ "$LOCK_HELD" -eq 1 ]; then
     rmdir "$LOCK_DIR" 2>/dev/null || true
@@ -141,27 +170,10 @@ cleanup_lock() {
 while [ $# -gt 0 ]; do
   if [ "$PARSE_OPTIONS" -eq 1 ]; then
     case "$1" in
-      --discard-worktree-changes)
-        DISCARD_WORKTREE_CHANGES=1
-        shift
-        continue
-        ;;
-      --force|-f)
-        DISCARD_WORKTREE_CHANGES=1
-        LEGACY_FORCE=1
-        shift
-        continue
-        ;;
-      --offline)
-        OFFLINE=1
-        shift
-        continue
-        ;;
-      --dry-run)
-        DRY_RUN=1
-        shift
-        continue
-        ;;
+      --discard-worktree-changes) DISCARD_WORKTREE_CHANGES=1; shift; continue ;;
+      --offline) OFFLINE=1; shift; continue ;;
+      --ignore-ci) IGNORE_CI=1; shift; continue ;;
+      --dry-run) DRY_RUN=1; shift; continue ;;
       --into)
         [ $# -ge 2 ] || usage_error "--into needs a branch name"
         case "$2" in
@@ -171,11 +183,7 @@ while [ $# -gt 0 ]; do
         shift 2
         continue
         ;;
-      --)
-        PARSE_OPTIONS=0
-        shift
-        continue
-        ;;
+      --) PARSE_OPTIONS=0; shift; continue ;;
       -h|--help)
         awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
         exit 0
@@ -199,14 +207,10 @@ done
 if [ "$MSG_SET" -ne 1 ] || [[ ! "$MESSAGE" =~ [^[:space:]] ]]; then
   usage_error "merge message is required and must not be blank"
 fi
-# The merge commit is what release notes and the bump type are drawn from (scripts/release-notes.sh), so it follows
-# the same Conventional Commit rule as release.sh.
+# The merge commit feeds the release notes and the bump type, so it follows release.sh's rule.
 CONVENTIONAL='^(feat|fix|docs|chore|refactor|test|build|ci|perf|revert)(\([a-z0-9-]+\))?!?: .+'
 if [[ ! "$MESSAGE" =~ $CONVENTIONAL ]]; then
   usage_error "merge message must be a Conventional Commit, <type>[(scope)][!]: <description> with a type of feat, fix, docs, chore, refactor, test, build, ci, perf or revert (got \"$MESSAGE\")"
-fi
-if [ "$LEGACY_FORCE" -eq 1 ]; then
-  echo "warning: --force is deprecated; use --discard-worktree-changes" >&2
 fi
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git repository"
@@ -258,24 +262,15 @@ cur=""
 source_matched=0
 while IFS= read -r line; do
   case "$line" in
-    "worktree "*)
-      cur="${line#worktree }"
-      ;;
-    "branch $SOURCE_REF")
-      BRANCH_WT="$cur"
-      source_matched=1
-      ;;
-    "branch $TARGET_REF")
-      TARGET_WT="$cur"
-      ;;
+    "worktree "*) cur="${line#worktree }" ;;
+    "branch $SOURCE_REF") BRANCH_WT="$cur"; source_matched=1 ;;
+    "branch $TARGET_REF") TARGET_WT="$cur" ;;
     locked*)
       if [ "$source_matched" -eq 1 ] && [ "$cur" = "$BRANCH_WT" ]; then
         BRANCH_WT_LOCKED=1
       fi
       ;;
-    "")
-      source_matched=0
-      ;;
+    "") source_matched=0 ;;
   esac
 done < <(git worktree list --porcelain)
 
@@ -291,8 +286,12 @@ if [ -n "$MAIN_STATUS" ]; then
   die "commit or stash primary working tree changes first"
 fi
 
-SOURCE_STATUS=""
+HAS_SOURCE_WT=0
 if [ -n "$BRANCH_WT" ] && [ "$BRANCH_WT" != "$MAIN_WT" ]; then
+  HAS_SOURCE_WT=1
+fi
+
+if [ "$HAS_SOURCE_WT" -eq 1 ]; then
   if [ "$BRANCH_WT_LOCKED" -eq 1 ]; then
     die "source worktree is locked and cannot be cleaned up: $BRANCH_WT"
   fi
@@ -329,16 +328,12 @@ else
   fi
 fi
 
-# Commity źródła o patch-id już obecnym na celu (`git cherry` → „-”): po merge'u historia ma obie kopie.
-DUPLICATES="$(git cherry "$TARGET_REF" "$SOURCE_REF" | sed -n 's/^- //p')"
-if [ -n "$DUPLICATES" ]; then
-  echo "!! warning: $BRANCH re-applies $(grep -c . <<<"$DUPLICATES") commit(s) whose changes are already on $TARGET:" >&2
-  while IFS= read -r oid; do git log -1 --format='     %h %s' "$oid" >&2; done <<<"$DUPLICATES"
-  if [ -n "$BRANCH_WT" ]; then
-    printf '   both copies stay in the history; to drop them first: git -C %q rebase %q\n' "$BRANCH_WT" "$TARGET" >&2
-  else
-    printf '   both copies stay in the history; to drop them first: git rebase %q %q\n' "$TARGET" "$BRANCH" >&2
-  fi
+if ! git merge-base --is-ancestor "$TARGET_REF" "$SOURCE_REF"; then
+  die "'$BRANCH' does not contain the tip of '$TARGET'; ask the agent to merge '$TARGET' into the branch, re-run the checks and push, then run this again"
+fi
+
+if [ "$OFFLINE" -eq 0 ] && [ "$IGNORE_CI" -eq 0 ]; then
+  validate_ci
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -355,6 +350,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     echo "   cleanup:  remove clean source worktree, then delete unchanged source ref"
   fi
+  if [ "$CI_PENDING" -eq 1 ]; then
+    echo "$OK_MARK dry run passed; the merge will succeed once the unfinished checks pass"
+  else
+    echo "$OK_MARK dry run passed; the merge will succeed as planned"
+  fi
   exit 0
 fi
 
@@ -365,31 +365,14 @@ ACTUAL_TARGET="$(git -C "$MAIN_WT" symbolic-ref --quiet --short HEAD)" ||
 [ "$ACTUAL_TARGET" = "$TARGET" ] || die "expected target '$TARGET', but primary working tree is on '$ACTUAL_TARGET'"
 
 echo ">> merging $BRANCH into $TARGET (--no-ff)"
-merge_rc=0
-git -C "$MAIN_WT" merge --no-ff -m "$MESSAGE" "$SOURCE_REF" || merge_rc=$?
-if [ "$merge_rc" -ne 0 ]; then
-  UNMERGED_PATHS="$(git -C "$MAIN_WT" diff --name-only --diff-filter=U)"
-  if [ -n "$UNMERGED_PATHS" ]; then
-    echo "$FAIL_MARK merge conflict — resolve the unmerged paths and commit, or abort:" >&2
-    printf '     git -C %q status\n' "$MAIN_WT" >&2
-    printf '     git -C %q merge --abort\n' "$MAIN_WT" >&2
-  else
-    echo "$FAIL_MARK merge failed with exit code $merge_rc; source branch and worktree were preserved" >&2
-    if git -C "$MAIN_WT" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
-      echo "   Git left an in-progress merge; inspect it or abort with:" >&2
-      printf '     git -C %q merge --abort\n' "$MAIN_WT" >&2
-    fi
-  fi
-  exit "$merge_rc"
+if ! git -C "$MAIN_WT" merge --no-ff -m "$MESSAGE" "$SOURCE_REF"; then
+  printf '   inspect with: git -C %q status; abort with: git -C %q merge --abort\n' "$MAIN_WT" "$MAIN_WT" >&2
+  die "merge failed; source branch and worktree were preserved"
 fi
 
-if [ -n "$BRANCH_WT" ] && [ "$BRANCH_WT" != "$MAIN_WT" ]; then
+if [ "$HAS_SOURCE_WT" -eq 1 ]; then
   echo ">> removing source worktree $BRANCH_WT"
-  if [ "$DISCARD_WORKTREE_CHANGES" -eq 1 ]; then
-    if ! git worktree remove --force "$BRANCH_WT"; then
-      die "merge succeeded, but source worktree cleanup failed; branch '$BRANCH' was preserved"
-    fi
-  else
+  if [ "$DISCARD_WORKTREE_CHANGES" -ne 1 ]; then
     CURRENT_SOURCE_STATUS_ALL="$(git -C "$BRANCH_WT" status --porcelain --untracked-files=all --ignored=matching)" ||
       die "merge succeeded, but source worktree can no longer be inspected; branch '$BRANCH' was preserved"
     CURRENT_SOURCE_STATUS="$(blocking_status "$CURRENT_SOURCE_STATUS_ALL")"
@@ -398,16 +381,10 @@ if [ -n "$BRANCH_WT" ] && [ "$BRANCH_WT" != "$MAIN_WT" ]; then
       printf '%s\n' "$CURRENT_SOURCE_STATUS" >&2
       die "branch '$BRANCH' and source worktree were preserved"
     fi
-    # Build output never blocks the merge, but `git worktree remove` still refuses to
-    # delete a tree that holds it, so the removal itself has to be forced.
-    if [ -n "$CURRENT_SOURCE_STATUS_ALL" ]; then
-      if ! git worktree remove --force "$BRANCH_WT"; then
-        die "merge succeeded, but source worktree cleanup failed; branch '$BRANCH' was preserved"
-      fi
-    elif ! git worktree remove "$BRANCH_WT"; then
-      die "merge succeeded, but source worktree cleanup failed; branch '$BRANCH' was preserved"
-    fi
   fi
+  # Forced: `git worktree remove` refuses a tree holding ignored build output, which never blocks.
+  git worktree remove --force "$BRANCH_WT" ||
+    die "merge succeeded, but source worktree cleanup failed; branch '$BRANCH' was preserved"
 fi
 
 if ! git merge-base --is-ancestor "$SOURCE_OID" "$TARGET_REF"; then
