@@ -335,6 +335,9 @@ są zwolnione.
 ## Sekrety
 
 - **Nigdy** nie commituj `.env`. Do `.env.example` wpisuj wyłącznie placeholdery.
+- `.env.pass` jest w repo i niesie wyłącznie odnośniki `pass://Dev/StockAgent/<KLUCZ>` do Proton
+  Pass, nigdy wartości; nowy klucz w `.env.example` = odnośnik tutaj (opcjonalny zakomentowany).
+  Pilnuje tego `tests/test_proton_pass_references.py`. Uruchomienie: `docs/running-locally.md`.
 - Klucze API w GitHub Actions: jako Repository Secrets (workflowy czytają `${{ secrets.* }}`).
   Wyjątek: `SUPABASE_DB_URL` to sekret środowiska `production-db` (BEZ-22), nie repo;
   `scripts/gh-secrets-*.sh` znają go z `ENVIRONMENT_SECRETS`.

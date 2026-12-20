@@ -14,10 +14,11 @@
 # w .env zostaną wypchnięte.
 #
 # Wartości są przekazywane do gh przez stdin, nigdy jako argumenty (więc nie pojawiają się
-# w `ps`/historii powłoki). Domyślnie plan jest drukowany i potwierdzany przed zastosowaniem.
+# w `ps`/historii powłoki). Odnośnik pass:// jest najpierw czytany z Proton Pass, a nieczytelny
+# zatrzymuje skrypt, zanim cokolwiek ustawi. Domyślnie plan jest drukowany i potwierdzany.
 #
 # Usage:   scripts/gh-secrets-sync.sh [-f .env] [-R owner/repo] [--dry-run] [-y]
-#   -f, --file     plik env do odczytu (default: <repo>/.env)
+#   -f, --file     plik env do odczytu (default: <repo>/.env, a bez niego <repo>/.env.pass)
 #   -R, --repo     docelowe repo owner/name (default: gh auto-detect z git remote)
 #       --dry-run  pokaż co zostałoby ustawione, niczego nie zmieniaj
 #   -y, --yes      zastosuj bez pytania o potwierdzenie
@@ -36,14 +37,17 @@ while [[ $# -gt 0 ]]; do
     -R|--repo) REPO="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1 (try --help)" >&2; exit 2 ;;
   esac
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WF_DIR="$ROOT/.github/workflows"
-[[ -n "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env"
+if [[ -z "$ENV_FILE" ]]; then
+  ENV_FILE="$ROOT/.env"
+  [[ -f "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env.pass"
+fi
 
 # BEZ-22: sekrety środowiska GitHub (NAZWA=środowisko), nie repo. Job ze swoim `environment:`
 # widzi też sekrety repo, ale te mają żyć WYŁĄCZNIE w środowisku z wymaganym zatwierdzeniem.
@@ -88,6 +92,14 @@ get_env_value() {
   printf '%s' "$val"
 }
 
+# Odnośnik pass:// (patrz .env.pass) zamienia na wartość z Proton Pass; resztę oddaje bez zmian.
+resolve_value() {
+  case "$1" in
+    pass://*) printf '{{ %s }}' "$1" | pass-cli inject ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) not found — install from https://cli.github.com"
 [[ -d "$WF_DIR" ]] || die "no workflows directory at $WF_DIR"
 [[ -f "$ENV_FILE" ]] || die "env file not found: $ENV_FILE (copy .env.example to .env first)"
@@ -95,7 +107,10 @@ command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) not found — install from
 # Preferuj GH_TOKEN z pliku env do każdego wywołania gh (nadpisuje zbyt wąski token już
 # wyeksportowany w powłoce). Eksport tylko do tego procesu + jego dzieci, nigdy do Twojej powłoki.
 _ENV_GH_TOKEN="$(get_env_value GH_TOKEN "$ENV_FILE" 2>/dev/null || true)"
-[[ -n "${_ENV_GH_TOKEN:-}" ]] && export GH_TOKEN="$_ENV_GH_TOKEN"
+if [[ -n "${_ENV_GH_TOKEN:-}" ]]; then
+  GH_TOKEN="$(resolve_value "$_ENV_GH_TOKEN")" || die "cannot read GH_TOKEN from Proton Pass"
+  export GH_TOKEN
+fi
 
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated — run: gh auth login (or set GH_TOKEN in $ENV_FILE)"
 
@@ -129,6 +144,8 @@ stage_kind() {
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
     if value="$(get_env_value "$name" "$ENV_FILE")" && [[ -n "$value" ]]; then
+      value="$(resolve_value "$value")" || die "cannot read ${name} from Proton Pass — nothing was set"
+      [[ -n "$value" ]] || die "${name} is empty in Proton Pass — nothing was set"
       PLAN_NOUN[N]="$noun"; PLAN_NAME[N]="$name"; PLAN_VALUE[N]="$value"; PLAN_MASK[N]="$mask"
       PLAN_ENVIRONMENT[N]=""
       [[ "$noun" = "secret" ]] && PLAN_ENVIRONMENT[N]="$(secret_environment "$name")"

@@ -745,7 +745,7 @@ case "$1 $2" in
   "auth status") exit 0 ;;
   "repo view") echo "owner/repo" ;;
   "variable list") ;;
-  "secret set") cat > /dev/null ;;
+  "secret set") printf '%s=%s\\n' "$3" "$(cat)" >> "$FAKE_DIR/values" ;;
   "secret list")
     case " $* " in
       *" --env "*) cat "$FAKE_DIR/environment_secrets" 2>/dev/null || exit 1 ;;
@@ -756,27 +756,39 @@ esac
 """
 
 
+# Atrapa Proton Pass: zna tylko OPENAI_API_KEY, jak sejf z jednym polem.
+FAKE_PASS_CLI = """#!/usr/bin/env bash
+case "$(cat)" in
+  "{{ pass://Dev/StockAgent/OPENAI_API_KEY }}") printf 'resolved-key' ;;
+  *) echo "field not found" >&2; exit 1 ;;
+esac
+"""
+
+
 def _workflow_secret_names() -> set[str]:
     text = "".join(path.read_text(encoding="utf-8") for path in WORKFLOWS_DIR.glob("*.yml"))
     return set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text)) - {"GITHUB_TOKEN"}
 
 
 def _run_secret_script(
-    tmp_path: Path, script: str, *args: str, repo: set[str], environment: set[str] | None
+    tmp_path: Path,
+    script: str,
+    *args: str,
+    repo: set[str],
+    environment: set[str] | None,
+    env_lines: str = "SUPABASE_DB_URL=postgresql://example\nOPENAI_API_KEY=sk-example\n",
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
-    gh = fake_bin / "gh"
-    gh.write_text(FAKE_GH, encoding="utf-8")
-    gh.chmod(0o755)
+    for name, body in (("gh", FAKE_GH), ("pass-cli", FAKE_PASS_CLI)):
+        (fake_bin / name).write_text(body, encoding="utf-8")
+        (fake_bin / name).chmod(0o755)
     (tmp_path / "repo_secrets").write_text("".join(f"{n}\n" for n in sorted(repo)), "utf-8")
     if environment is not None:
         names = "".join(f"{n}\n" for n in sorted(environment))
         (tmp_path / "environment_secrets").write_text(names, encoding="utf-8")
     env_file = tmp_path / ".env"
-    env_file.write_text(
-        "SUPABASE_DB_URL=postgresql://example\nOPENAI_API_KEY=sk-example\n", encoding="utf-8"
-    )
+    env_file.write_text(env_lines, encoding="utf-8")
     result = subprocess.run(
         [str(ROOT / "scripts" / script), "-R", "owner/repo", "-f", str(env_file), *args],
         env={
@@ -804,6 +816,39 @@ def test_secret_sync_pushes_the_migration_url_into_its_environment(tmp_path: Pat
     sets = [call for call in calls if call.startswith("secret set")]
     assert "secret set SUPABASE_DB_URL --env production-db --repo owner/repo" in sets
     assert "secret set OPENAI_API_KEY --repo owner/repo" in sets
+
+
+def test_secret_sync_pushes_the_proton_pass_value_not_the_reference(tmp_path: Path) -> None:
+    result, _ = _run_secret_script(
+        tmp_path,
+        "gh-secrets-sync.sh",
+        "--yes",
+        repo=set(),
+        environment=set(),
+        env_lines="OPENAI_API_KEY=pass://Dev/StockAgent/OPENAI_API_KEY\n",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "values").read_text(encoding="utf-8") == "OPENAI_API_KEY=resolved-key\n"
+    assert "resolved-key" not in result.stdout + result.stderr
+
+
+def test_secret_sync_sets_nothing_when_one_reference_cannot_be_read(tmp_path: Path) -> None:
+    result, calls = _run_secret_script(
+        tmp_path,
+        "gh-secrets-sync.sh",
+        "--yes",
+        repo=set(),
+        environment=set(),
+        env_lines=(
+            "OPENAI_API_KEY=pass://Dev/StockAgent/OPENAI_API_KEY\n"
+            "RESEND_API_KEY=pass://Dev/StockAgent/RESEND_API_KEY\n"
+        ),
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "RESEND_API_KEY" in result.stderr
+    assert [call for call in calls if call.startswith("secret set")] == []
 
 
 def test_secret_check_reads_the_migration_url_from_its_environment(tmp_path: Path) -> None:
