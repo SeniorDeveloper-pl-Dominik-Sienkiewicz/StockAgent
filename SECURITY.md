@@ -132,7 +132,8 @@ face it.
 
 ## Secrets model
 
-- **Where they live.** Locally in `.env`, which is never committed; in CI as GitHub
+- **Where they live.** Locally in Proton Pass, read through the references of the committed
+  [`.env.pass`](.env.pass), or in `.env`, which is never committed; in CI as GitHub
   repository secrets. Non-sensitive configuration (symbols, thresholds, flags, models,
   budgets) lives in the committed `config.toml`, and `.env.example` carries the same keys as
   `.env` with placeholders only.
@@ -185,7 +186,8 @@ windows.
 **Procedure.**
 
 1. Create the new value in the account named in the table.
-2. Put it into your local `.env`.
+2. Put it into the field of the same name in Proton Pass (vault `Dev`, item `StockAgent`), or
+   into your local `.env`.
 3. Push it to the repository secrets with `scripts/gh-secrets-sync.sh` (it shows a masked
    plan first and passes values to `gh` over stdin).
 4. Revoke the old value at the provider.

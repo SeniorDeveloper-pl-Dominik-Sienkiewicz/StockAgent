@@ -15,7 +15,7 @@
 # Rotacja (BEZ-24): sekret nieaktualizowany na repo dłużej niż 180 dni dostaje ostrzeżenie
 # (polityka i procedura w SECURITY.md). Ostrzeżenie nie zmienia kodu wyjścia.
 #
-# Auth: jeśli plik env (domyślnie <repo>/.env) definiuje GH_TOKEN, skrypt używa go do
+# Auth: jeśli plik env (domyślnie <repo>/.env, a bez niego .env.pass) definiuje GH_TOKEN, skrypt używa go do
 # każdego wywołania gh — działa więc niezależnie od auth gh w Twojej powłoce i nadpisuje
 # zbyt wąski GH_TOKEN/GITHUB_TOKEN wyeksportowany globalnie. Pusty/brak → fallback do `gh auth login`.
 #
@@ -37,7 +37,10 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WF_DIR="$ROOT/.github/workflows"
-[[ -n "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env"
+if [[ -z "$ENV_FILE" ]]; then
+  ENV_FILE="$ROOT/.env"
+  [[ -f "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env.pass"
+fi
 
 # BEZ-22: sekrety środowiska GitHub (NAZWA=środowisko), nie repo. Job ze swoim `environment:`
 # widzi też sekrety repo, ale te mają żyć WYŁĄCZNIE w środowisku z wymaganym zatwierdzeniem.
@@ -81,11 +84,22 @@ get_env_value() {
   printf '%s' "$val"
 }
 
+# Odnośnik pass:// (patrz .env.pass) zamienia na wartość z Proton Pass; resztę oddaje bez zmian.
+resolve_value() {
+  case "$1" in
+    pass://*) printf '{{ %s }}' "$1" | pass-cli inject ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # Preferuj GH_TOKEN z pliku env do każdego wywołania gh (nadpisuje zbyt wąski token już
 # wyeksportowany w powłoce). Eksport tylko do tego procesu + jego dzieci, nigdy do Twojej powłoki.
 if [[ -f "$ENV_FILE" ]]; then
   _ENV_GH_TOKEN="$(get_env_value GH_TOKEN "$ENV_FILE" 2>/dev/null || true)"
-  [[ -n "${_ENV_GH_TOKEN:-}" ]] && export GH_TOKEN="$_ENV_GH_TOKEN"
+  if [[ -n "${_ENV_GH_TOKEN:-}" ]]; then
+    GH_TOKEN="$(resolve_value "$_ENV_GH_TOKEN")" || die "cannot read GH_TOKEN from Proton Pass"
+    export GH_TOKEN
+  fi
 fi
 
 command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) not found — install from https://cli.github.com"
@@ -273,7 +287,7 @@ if [[ "$GLOBAL_MISSING" -gt 0 ]]; then
     echo "  repo (e.g. an older one), point the script there:"
     echo "    ${BOLD}scripts/gh-secrets-check.sh -R owner/other-repo${RESET}"
   fi
-  echo "Set them from .env with:  ${BOLD}scripts/gh-secrets-sync.sh${RESET}"
+  echo "Set them from .env or Proton Pass with:  ${BOLD}scripts/gh-secrets-sync.sh${RESET}"
   echo "or one-by-one with:       gh secret set <NAME>   /   gh variable set <NAME>"
   exit 1
 fi

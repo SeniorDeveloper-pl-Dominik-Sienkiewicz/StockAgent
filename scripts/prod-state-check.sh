@@ -20,7 +20,7 @@
 #
 # Usage:   scripts/prod-state-check.sh [-R owner/repo] [-f .env] [--skip-github] [--skip-supabase]
 # Env:     SUPABASE_URL, SUPABASE_KEY, ALPHA_VANTAGE_API_KEYS — ze środowiska albo z pliku
-#          env (domyślnie <repo>/.env); zmienna środowiskowa wygrywa z plikiem.
+#          env (domyślnie <repo>/.env, a bez niego .env.pass); zmienna środowiskowa wygrywa z plikiem.
 # Exit:    0 = odczyt zakończony (nieudane pojedyncze odczyty są opisane w wyniku)
 #          2 = błąd konfiguracji (brak narzędzia, logowania gh albo kluczy)
 #
@@ -43,7 +43,10 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WF_DIR="$ROOT/.github/workflows"
-[[ -n "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env"
+if [[ -z "$ENV_FILE" ]]; then
+  ENV_FILE="$ROOT/.env"
+  [[ -f "$ENV_FILE" ]] || ENV_FILE="$ROOT/.env.pass"
+fi
 MIN_SAMPLES="$(grep -oE 'MIN_SAMPLES_FOR_TRAINING = [0-9]+' "$ROOT/src/application/use_cases/train_model.py" 2>/dev/null | grep -oE '[0-9]+$' || true)"
 
 # Obiekty, po których rozpoznajemy migrację: numer, rodzaj, tabela/funkcja, kolumna.
@@ -144,15 +147,24 @@ get_env_value() {
   printf '%s' "$val"
 }
 
+# Odnośnik pass:// (patrz .env.pass) zamienia na wartość z Proton Pass; resztę oddaje bez zmian.
+resolve_value() {
+  case "$1" in
+    pass://*) printf '{{ %s }}' "$1" | pass-cli inject ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # Wartość konfiguracji: zmienna środowiskowa, a gdy pusta — plik env.
 config_value() {
-  local key="$1"
+  local key="$1" val
   if [[ -n "${!key:-}" ]]; then
     printf '%s' "${!key}"
     return 0
   fi
   [[ -f "$ENV_FILE" ]] || return 1
-  get_env_value "$key" "$ENV_FILE"
+  val="$(get_env_value "$key" "$ENV_FILE")" || return 1
+  resolve_value "$val"
 }
 
 join_lines() { paste -sd ',' - | sed 's/,/, /g'; }

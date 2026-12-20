@@ -339,6 +339,7 @@ The logos only identify the services.
 | Deribit | BTC and ETH implied volatility (DVOL) | REST, public API | Off (`deribit_dvol_enabled`) |
 | Sigstore Rekor | A public transparency-log entry for each cycle's attestation root | REST, keyless OIDC signing | Off (`attestation_enabled`, `attestation_rekor_enabled`) |
 | <img src="https://cdn.simpleicons.org/githubpages/222222/ffffff" alt="GitHub Pages" height="16"> GitHub Pages | Public scorecard and status page | `deploy-pages` in the workflows | Off (`public_scorecard_enabled`, `public_status_page_enabled`) |
+| Proton Pass | The secrets of a local run, instead of a plaintext `.env` ([setup](docs/running-locally.md#secrets-from-proton-pass)) | `pass-cli run` with the references of `.env.pass` | Optional; GitHub Actions never contacts it |
 
 The terms of each data source and what may leave the owner's inbox are in
 [data sources and terms](docs/how-it-works.md#data-sources-and-terms).

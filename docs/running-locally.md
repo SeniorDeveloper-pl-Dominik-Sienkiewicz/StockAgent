@@ -72,7 +72,8 @@ pre-commit install
 
 # 2. Configuration
 cp .env.example .env
-# fill in the keys (see the ".env keys" block below)
+# fill in the keys (see the ".env keys" block below), or keep them in Proton Pass instead
+# (see "Secrets from Proton Pass")
 
 # 3. Database schema — applied by the Supabase CLI, not by hand
 #    Migrations live in supabase/migrations/ and are applied in filename order.
@@ -537,6 +538,20 @@ What does not come back, by design of the export allowlist:
   re-import the positions with `main_tools.py import-positions --apply` and re-enter the
   subscribers by hand.
 
+### Secrets from Proton Pass
+
+Instead of a plaintext `.env`, the keys can stay in Proton Pass. The committed [`.env.pass`](../.env.pass) holds only references (`pass://Dev/StockAgent/<KEY>`); [`pass-cli`](https://protonpass.github.io/pass-cli/) resolves them and hands the values to the one process it starts:
+
+```bash
+pass-cli run --env-file .env.pass -- uv run python main_agent.py
+```
+
+1. Install it with `brew install protonpass/tap/pass-cli`; it needs a paid Proton plan.
+2. Create the vault `Dev` with an item `StockAgent` and one hidden field per key, named exactly like the key. Uncomment the optional keys you use in `.env.pass`.
+3. Log in with a [personal access token](https://protonpass.github.io/pass-cli/commands/personal-access-token/) that can only view the vault `Dev`: a full login lets every program of your account read every vault.
+
+A token session lasts two hours and every start needs the network; without either, `pass-cli` fails before the job starts. The two switches are not in `.env.pass`, so a run neither writes nor pays unless you set them for that run (`DB_WRITES_ENABLED=true pass-cli run …`). The values arrive as environment variables, so they win over a leftover `.env`. GitHub Actions never contacts Proton Pass.
+
 ### Managing the secrets (helper scripts)
 
 Two `gh`-CLI helpers in [`scripts/`](../scripts/) keep the repo's GitHub Actions secrets in sync with your local `.env`. Both derive the required list **live** from `.github/workflows/*.yml` (every `secrets.*` / `vars.*` reference, minus the auto-injected `GITHUB_TOKEN`), so they never drift from the workflows:
@@ -551,7 +566,7 @@ scripts/gh-secrets-check.sh
 scripts/gh-secrets-sync.sh [--dry-run] [-y]
 ```
 
-Both accept `-R owner/repo` (default: auto-detected from the git remote) and `-f <env-file>` (default: `<repo>/.env`). `.env` keys that no workflow references are reported but never pushed. `FRED_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `SLACK_WEBHOOK_URL` *are* referenced (Fast Loop, Shock Watch, and the Slow Loop for the model probe's push, NIEZ-25), so add them to `.env` and the sync pushes them; without them the yield-curve vote and the push channels stay silent. Auth uses your `gh auth login` token, or a `GH_TOKEN` from `.env` if it is non-empty (a fine-grained PAT needs `Secrets: Read and write`). Any non-empty value takes precedence over the `gh` login, so leave `GH_TOKEN=` empty, as `.env.example` ships it, unless you mean to use a PAT: an expired token or a leftover placeholder stops both scripts with "gh is not authenticated".
+Both accept `-R owner/repo` (default: auto-detected from the git remote) and `-f <env-file>` (default: `<repo>/.env`, or `<repo>/.env.pass` without it, whose references are read from Proton Pass). `.env` keys that no workflow references are reported but never pushed. `FRED_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `SLACK_WEBHOOK_URL` *are* referenced (Fast Loop, Shock Watch, and the Slow Loop for the model probe's push, NIEZ-25), so add them to `.env` and the sync pushes them; without them the yield-curve vote and the push channels stay silent. Auth uses your `gh auth login` token, or a `GH_TOKEN` from `.env` if it is non-empty (a fine-grained PAT needs `Secrets: Read and write`). Any non-empty value takes precedence over the `gh` login, so leave `GH_TOKEN=` empty, as `.env.example` ships it, unless you mean to use a PAT: an expired token or a leftover placeholder stops both scripts with "gh is not authenticated".
 
 A third helper reads the **production state** in one pass, without changing anything:
 
