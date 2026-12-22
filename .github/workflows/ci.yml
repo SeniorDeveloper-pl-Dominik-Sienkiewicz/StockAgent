@@ -198,7 +198,8 @@ jobs:
     # CI-12: dolne granice z pyproject.toml muszą się dać zainstalować i przejść testy.
     # Tylko z ręcznego uruchomienia CI (Actions → CI → Run workflow): resolver bierze
     # najniższe dozwolone wersje zależności bezpośrednich (także dev) i nadpisuje
-    # uv.lock tylko na runnerze. Czerwony job = podnieś dolną granicę w pyproject.toml.
+    # uv.lock na runnerze (krok niżej go przywraca). Czerwony job = podnieś dolną granicę
+    # w pyproject.toml.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -221,6 +222,11 @@ jobs:
 
       - name: 📦 Sync dependencies at their declared lower bounds
         run: uv sync --resolution lowest-direct --extra anthropic --no-build --no-install-project
+
+      # Strażnicy (odznaki README, dolne granice) porównują repo z zacommitowanym lockiem,
+      # a nie z tym, który resolver właśnie nadpisał.
+      - name: 🔒 Restore the committed uv.lock
+        run: git restore uv.lock
 
       - name: 🧪 Pytest (unit tests on the lowest direct dependencies)
         run: uv run --no-sync pytest -m "not integration and not containers"
