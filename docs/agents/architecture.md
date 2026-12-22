@@ -4,7 +4,7 @@ Część zasad z [AGENTS.md](../../AGENTS.md), czytana przed zmianą w tym obsza
 
 ## Entry-pointy
 
-- **`main_agent.py` / `main_trainer.py` / `main_watch.py` / `main_deadman.py` / `main_tools.py` / `main_scorecard.py` / `main_bot.py`** — DI Container.
+- **`main_agent.py` / `main_trainer.py` / `main_watch.py` / `main_deadman.py` / `main_tools.py` / `main_scorecard.py` / `main_bot.py` / `main_backtest.py`** — DI Container.
   Jedyne miejsce, gdzie konkretne adaptery są łączone z use case'ami. `main_watch.py` (R-11)
   i `main_deadman.py` (NIEZ-11) reużywają fabryk z `main_agent` i NIE WOŁAJĄ żadnego
   płatnego portu ani `save_price_snapshot`; watch zapisuje do bazy wyłącznie stemple swoich
