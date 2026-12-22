@@ -5,12 +5,12 @@ The numbered roadmap of shipped items (`R-N`) and the decisions behind them (`D-
 ## Current State
 - **Version**: `pyproject.toml` says 0.1.0; [`CHANGELOG.md`](../../../CHANGELOG.md) names milestones v0.1 to v0.3 and an Unreleased section. The repository has no git tags.
 - **Key Features**: the daily Fast Loop (volatility gate, LLM analysis, advisory council, self-reflection, report email), the hourly Shock Watch, the weekly Slow Loop (shared XGBoost model behind a walk-forward gate, weekly recap), the daily deadman, a paper-trade ledger and commit-reveal attestation (off).
-- **Recent Updates**: October 2026 carried 88% of all commits — waves A to R and the resume of the daily run on 2026-10-23; November brought dependency updates and README work.
+- **Recent Updates**: October 2026 carried 923 of 1137 commits (81%, counted on 2026-12-22) — waves A to R and the resume of the daily run on 2026-10-23; November brought dependency updates, README work and the move to Python 3.14; December brought per-loop heartbeat checks, fixes to failure alerts, a post-quantum `age` recipient for the evidence backup and local secrets from Proton Pass.
 
 ## Planned Enhancements (Next 3-6 Months)
 
 ### High Priority
-- [ ] **Close the open resume steps** — the three per-loop `HEARTBEAT_URL_*` secrets, the check of the number of Alpha Vantage keys, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing.
+- [ ] **Close the open resume steps** — the three per-loop `HEARTBEAT_URL_*` secrets, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing. The checklist still lists the check of the number of Alpha Vantage keys, but it is met: at least two are required and the Fast Loop run of 2026-10-29 had five ([engineering log](../../../docs/engineering-log.md)).
 - [ ] **Run EXP-02 and EXP-03 to their end (2027-01-29)** — recipe changes wait behind flags while they run ([D-9](../../../docs/decisions.md)).
 
 ### Medium Priority
@@ -18,7 +18,7 @@ The numbered roadmap of shipped items (`R-N`) and the decisions behind them (`D-
 - [ ] **Turn on the diagnosis judge's rejections** — `diagnosis_judge_rejects_enabled` waits for calibration on 20 of the owner's own grades (EXP-10).
 
 ### Technical Debt
-- [ ] **Documentation drift found by the init analysis** — `docs/running-locally.md` quotes `hypothesis==6.168.5` while `pyproject.toml` pins `6.170.15`; the composition-root list in `AGENTS.md` omits `main_backtest.py`; the README says "four jobs run on schedule" while seven workflows carry a cron; `fast_loop_12h.yml` runs once a day (`30 5 * * 1-5`).
+- [ ] **Documentation drift found by the init analysis** — `docs/running-locally.md` quotes `hypothesis==6.168.5` while `pyproject.toml` pins `6.170.29`; the composition-root list in [`docs/agents/architecture.md`](../../../docs/agents/architecture.md) omits `main_backtest.py`; the README says "four jobs run on schedule" while seven workflows carry a cron; `fast_loop_12h.yml` runs once a day (`30 5 * * 1-5`).
 - [ ] **Release tags** — CHANGELOG milestones have no matching git tags.
 
 ## Future Considerations
