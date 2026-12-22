@@ -124,8 +124,9 @@ paid calls of a cycle, an explicit weekly budget, a daily deadman that now also 
 two trading days without a daily run, an external heartbeat and explicit write and
 paid-call switches in the workflows. The hourly price-shock check resumed the same day; it
 reads each symbol's change for the day from a free quote and does not depend on the daily
-run. Four jobs run on schedule: the daily run, the hourly shock check, the weekly model
-retraining and the free daily deadman. The blind-council and memory A/B experiments run
+run. Seven workflows run on schedule: the daily run, the hourly shock check, the weekly model
+retraining, the free daily deadman, the bot poll every 15 minutes, and the weekly dependency
+audit and live-API smoke test. The blind-council and memory A/B experiments run
 from 2026-10-26 to 2027-01-29.
 
 The resume moved to a new, empty Supabase database, so every history starts again from

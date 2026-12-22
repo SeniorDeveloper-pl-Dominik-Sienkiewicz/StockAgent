@@ -10,7 +10,7 @@ The numbered roadmap of shipped items (`R-N`) and the decisions behind them (`D-
 ## Planned Enhancements (Next 3-6 Months)
 
 ### High Priority
-- [ ] **Close the open resume steps** — the three per-loop `HEARTBEAT_URL_*` secrets, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing. The checklist still lists the check of the number of Alpha Vantage keys, but it is met: at least two are required and the Fast Loop run of 2026-10-29 had five ([engineering log](../../../docs/engineering-log.md)).
+- [ ] **Close the open resume steps** — the three per-loop `HEARTBEAT_URL_*` secrets, the `attestation-log` branch with its protection and the attestation flags, and a push channel for the Shock Watch; tracked at the top of [`docs/resume-checklist.md`](../../../docs/resume-checklist.md). Without a push channel the Shock Watch logs an error and sends nothing.
 - [ ] **Run EXP-02 and EXP-03 to their end (2027-01-29)** — recipe changes wait behind flags while they run ([D-9](../../../docs/decisions.md)).
 
 ### Medium Priority
@@ -18,7 +18,7 @@ The numbered roadmap of shipped items (`R-N`) and the decisions behind them (`D-
 - [ ] **Turn on the diagnosis judge's rejections** — `diagnosis_judge_rejects_enabled` waits for calibration on 20 of the owner's own grades (EXP-10).
 
 ### Technical Debt
-- [ ] **Documentation drift found by the init analysis** — `docs/running-locally.md` quotes `hypothesis==6.168.5` while `pyproject.toml` pins `6.170.29`; the composition-root list in [`docs/agents/architecture.md`](../../../docs/agents/architecture.md) omits `main_backtest.py`; the README says "four jobs run on schedule" while seven workflows carry a cron; `fast_loop_12h.yml` runs once a day (`30 5 * * 1-5`).
+- [ ] **Documentation drift found by the init analysis** — the `hypothesis` pin, the composition-root list and the README's count of scheduled workflows were corrected on 2026-12-22; remaining: the name `fast_loop_12h.yml`, although the workflow runs once a day (`30 5 * * 1-5`).
 - [ ] **Release tags** — CHANGELOG milestones have no matching git tags.
 
 ## Future Considerations
