@@ -1,6 +1,7 @@
 # CLAUDE.md — dodatki Claude Code w repo StockAgent
 
-Wszystkie zasady pracy w repo są w `AGENTS.md`, jedynym źródle dla każdego agenta (DOC-29).
+Wszystkie zasady pracy w repo są w `AGENTS.md`, jedynym źródle dla każdego agenta (DOC-29),
+i w plikach `docs/agents/`, które wskazuje jego tabela.
 Claude Code wkleja go w miejsce linii poniżej. Nową regułę dopisuj w `AGENTS.md`; ten plik
 trzyma wyłącznie to, co dotyczy samego Claude Code.
 
