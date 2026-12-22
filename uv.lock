@@ -1654,7 +1654,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=1.13,<2" },
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.13,<2" },
-    { name = "cryptography", specifier = ">=50" },
+    { name = "cryptography", specifier = ">=51" },
     { name = "httpx", specifier = ">=0.26,<0.29" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "langgraph", specifier = ">=1.2,<2" },
