@@ -1,7 +1,7 @@
 ## Project Rules
 
 ### Where the Rules Live
-`AGENTS.md` is the single source of this repository's working rules: architecture, quality gate, tests, FinOps, migrations, secrets, configuration and the decision log. `CLAUDE.md` imports it and adds only Claude Code notes. The standards under `.maister/docs/standards/` add what `AGENTS.md` does not say and never restate it: when a standard and `AGENTS.md` disagree, `AGENTS.md` holds, and a new rule for every agent goes into `AGENTS.md`, not here.
+`AGENTS.md` is the single source of this repository's working rules: architecture, quality gate, tests, FinOps, migrations, secrets, configuration and the decision log. Its table names the files under `docs/agents/` that hold the details of one area each; they are part of it, and are read before a change in that area. `CLAUDE.md` imports it and adds only Claude Code notes. The standards under `.maister/docs/standards/` add what `AGENTS.md` does not say and never restate it: when a standard and `AGENTS.md` disagree, `AGENTS.md` holds, and a new rule for every agent goes into `AGENTS.md` or the `docs/agents/` file of its area, not here.
 
 ### Branches in Worktrees, Merged by the Owner
 Work happens on a dated feature branch (`<type>/<description>-YYYY-MM-DD`, with a Conventional Commit type) in its own worktree under `.worktrees/`, never on `main`. There are no pull requests for this work: the owner merges with `scripts/merge.sh <branch> "<Conventional Commit message>"`, dry run first. The branch helpers in `scripts/` are canonical copies of shared templates and are not edited here.
