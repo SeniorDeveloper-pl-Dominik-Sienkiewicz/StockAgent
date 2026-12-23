@@ -590,6 +590,24 @@ unnoticed and no waiting flag is left without a slot.
 
 **Guards** [`tests/test_quality_gate_sync.py`](../tests/test_quality_gate_sync.py) `test_flag_count_only_falls` · [`tests/test_flag_rationale.py`](../tests/test_flag_rationale.py) `test_every_flag_waiting_for_the_experiments_has_a_rollout_slot`
 
+### D-24 · CONTEXT.md holds the agent rules, and every tool file refers to it
+
+**Date** 2026-12-23 · **Status** in force, amends D-14 · **Commits** `fea1456`
+
+D-14 made `AGENTS.md` the single source (DOC-29). The owner keeps one layout across repositories:
+the content lives in `CONTEXT.md`, and the files each tool looks for stand beside it and only refer
+to it, so no tool needs configuration. `CLAUDE.md` imports it with `@CONTEXT.md` and keeps the Claude
+Code additions, `GEMINI.md` is the single line `@./CONTEXT.md`, and `AGENTS.md` is a fixed text that
+tells the agent to read `CONTEXT.md`, because Codex does not expand `@` imports. The test
+conventions, migrations, configuration and decision-log rules moved to their own files under
+`docs/agents/`, named in the table of `CONTEXT.md`.
+
+*Costs:* Codex gets the rules only if the agent follows the reference, and the rules of an area are
+read only when the table is followed. *Gains:* one file name for the content in every repository,
+and a shorter file that every task loads.
+
+**Guards** [`tests/test_docs_consistency.py`](../tests/test_docs_consistency.py) `test_claude_md_delegates_to_agents_md`, `test_agent_entry_file_only_refers_to_context_md`, `test_context_md_table_names_every_area_file` · [`tests/test_quality_gate_sync.py`](../tests/test_quality_gate_sync.py) `test_agent_docs_quote_the_ci_gate`
+
 ## Post-experiment rollout
 
 The sixteen flags that wait for the end of EXP-02 and EXP-03 (2027-01-29) and the order they

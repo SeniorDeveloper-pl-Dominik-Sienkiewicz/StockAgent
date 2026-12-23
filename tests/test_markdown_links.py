@@ -3,7 +3,7 @@
 README jest routerem do `docs/`, więc link, który się nie rozwiązuje, to publiczny
 defekt: wystarczy commit routera, którego dokumenty docelowe `.gitignore` po cichu
 wyciął, a 404 wiszą, dopóki ktoś ich nie kliknie. Dawniej sprawdzał to tylko krok
-basha w `ci.yml`, więc agent zgłaszał „zielono” według bramki z AGENTS.md, a CI
+basha w `ci.yml`, więc agent zgłaszał „zielono” według bramki z CONTEXT.md, a CI
 padało na linkach. Logika kroku przeszła tutaj bez zmian:
 
 - pliki: `git ls-files '*.md'` (gitignorowane `docs/concepts/` nie wchodzą);

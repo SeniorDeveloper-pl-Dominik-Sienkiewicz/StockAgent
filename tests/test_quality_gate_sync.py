@@ -1,6 +1,6 @@
 """Strażnik jednej bramki jakości: CI ↔ `[tool.mypy]` ↔ pliki agentowe ↔ docs.
 
-Bramka żyła w kilku rozjechanych wersjach (`CLAUDE.md`, `AGENTS.md`, `ci.yml`,
+Bramka żyła w kilku rozjechanych wersjach (`CLAUDE.md`, `CONTEXT.md`, `ci.yml`,
 `docs/running-locally.md`, `pyproject.toml`). Skutek: `main_watch.py` — wtedy
 jedyny entry-point na aktywnym cronie — nie był w CI ani lintowany, ani
 typowany, a gołe `uv run mypy` zgodne z konfiguracją dawało czerwony wynik.
@@ -13,7 +13,8 @@ Kontrakt:
    `uv run pytest` przy wyeksportowanych kluczach woła płatne API i wysyła mail.
 
 Dokument czytamy tak, jak widzi go agent: linia `@plik` to import, który Claude Code
-zastępuje treścią pliku (DOC-29: `CLAUDE.md` = `@AGENTS.md` + dodatki Claude'a).
+zastępuje treścią pliku (DOC-29, D-24: `CLAUDE.md` = `@CONTEXT.md` + dodatki Claude'a,
+`GEMINI.md` = `@./CONTEXT.md`).
 """
 
 from __future__ import annotations
@@ -34,9 +35,9 @@ from src.config import Settings
 
 ROOT = Path(__file__).parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-GATE_DOCS = ("CLAUDE.md", "AGENTS.md", "docs/running-locally.md", "README.md")
+GATE_DOCS = ("CLAUDE.md", "CONTEXT.md", "GEMINI.md", "docs/running-locally.md", "README.md")
 GATE_TOOLS = ("ruff", "mypy")
-AGENT_DOCS = ("CLAUDE.md", "AGENTS.md")
+AGENT_DOCS = ("CLAUDE.md", "CONTEXT.md", "GEMINI.md")
 # TEST-13: katalogi `tests/` już objęte bramką mypy — lista tylko rośnie.
 MYPY_RATCHET = (
     "tests/domain",
@@ -495,7 +496,7 @@ def test_precommit_mirrors_ci_linters() -> None:
 
 
 # Liczba flag `*_enabled` tylko maleje: nowa flaga mieści się wyłącznie przez wycofanie innej
-# (AGENTS.md § Konfiguracja). Obniż stałą w commicie, który usuwa rodzinę flag.
+# (docs/agents/configuration.md § Konfiguracja). Obniż stałą w commicie, który usuwa rodzinę flag.
 FLAG_BASELINE = 105
 # Przełączniki środowiska czytane z `.env`, nigdy nie wycofywane: poza licznikiem flag.
 ENVIRONMENT_SWITCHES = frozenset({"db_writes_enabled", "paid_calls_enabled"})

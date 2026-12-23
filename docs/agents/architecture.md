@@ -1,6 +1,6 @@
 # Architektura — zasady szczegółowe
 
-Część zasad z [AGENTS.md](../../AGENTS.md), czytana przed zmianą w tym obszarze.
+Część zasad z [CONTEXT.md](../../CONTEXT.md), czytana przed zmianą w tym obszarze.
 
 ## Entry-pointy
 
