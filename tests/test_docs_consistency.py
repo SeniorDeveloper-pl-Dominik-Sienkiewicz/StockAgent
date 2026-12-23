@@ -323,22 +323,57 @@ def test_running_locally_prerequisites_name_the_supabase_cli_and_db_url() -> Non
 
 
 # DOC-29 (G58): CLAUDE.md i AGENTS.md były dwiema pełnymi kopiami zasad i się rozjechały
-# (AGENTS.md znał dwa entry-pointy z siedmiu). AGENTS.md jest jedynym źródłem; CLAUDE.md
-# importuje je linią `@AGENTS.md` (Claude Code wkleja plik w jej miejsce) i dokłada tylko
-# dodatki Claude'a — żadna sekcja nie stoi w obu plikach.
+# (AGENTS.md znał dwa entry-pointy z siedmiu). CONTEXT.md jest jedynym źródłem;
+# CLAUDE.md i GEMINI.md importują go (narzędzie wkleja plik w miejsce linii `@`) i nie
+# powtarzają jego sekcji, a AGENTS.md (Codex nie rozwija importów) tylko do niego odsyła.
+AGENTS_REFERENCE = (
+    "# AGENTS.md\n\n"
+    "The instructions for this directory are in [CONTEXT.md](CONTEXT.md). "
+    "Read that file in full before any other action;\n"
+    "its rules bind as if they stood here. Add new rules there, never in this file.\n"
+)
+
+
 def _level_two_headings(text: str) -> set[str]:
     return {line.strip() for line in text.splitlines() if line.startswith("## ")}
 
 
-def test_claude_md_delegates_to_agents_md() -> None:
-    claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+def _root_doc(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
 
-    assert "@AGENTS.md" in {line.strip() for line in claude.splitlines()}, (
-        "CLAUDE.md nie importuje AGENTS.md"
+
+def _rule_headings() -> set[str]:
+    documents = [ROOT / "CONTEXT.md", *sorted((ROOT / "docs" / "agents").glob("*.md"))]
+    return set().union(
+        *(_level_two_headings(path.read_text(encoding="utf-8")) for path in documents)
     )
-    duplicated = _level_two_headings(claude) & _level_two_headings(agents)
-    assert duplicated == set(), f"CLAUDE.md powtarza sekcje AGENTS.md: {sorted(duplicated)}"
+
+
+# Nazwę testu cytuje wpis D-14 w docs/decisions.md, dlatego nie zmienia się z nazwą pliku.
+def test_claude_md_delegates_to_agents_md() -> None:
+    claude = _root_doc("CLAUDE.md")
+
+    assert claude.splitlines()[0] == "@CONTEXT.md", "CLAUDE.md nie importuje CONTEXT.md"
+    duplicated = _level_two_headings(claude) & _rule_headings()
+    assert duplicated == set(), f"CLAUDE.md powtarza sekcje zasad: {sorted(duplicated)}"
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [("AGENTS.md", AGENTS_REFERENCE), ("GEMINI.md", "@./CONTEXT.md\n")],
+)
+def test_agent_entry_file_only_refers_to_context_md(name: str, content: str) -> None:
+    assert _root_doc(name) == content
+
+
+def test_context_md_table_names_every_area_file() -> None:
+    linked = set(re.findall(r"\]\((docs/agents/[\w-]+\.md)\)", _root_doc("CONTEXT.md")))
+    present = {
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "docs" / "agents").glob("*.md")
+    }
+
+    assert present, "brak plików obszarów w docs/agents/"
+    assert linked == present
 
 
 # DOC-53: gołe „#N” w komentarzach src/ prowadziło do gitignorowanego backlogu albo do niczego,

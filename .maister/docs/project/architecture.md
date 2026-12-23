@@ -1,7 +1,7 @@
 # System Architecture
 
 ## Overview
-StockAgent is a set of scheduled batch jobs over one shared Python codebase. Each job is a composition root (`main_*.py`) that wires adapters to use cases, runs once and exits; the jobs share state through Supabase and a GitHub Release. The binding rules of the architecture are in [`AGENTS.md`](../../../AGENTS.md#architektura--hexagonal--ddd) (Polish); the README has the diagrams ([Architecture](../../../README.md#architecture)). This page is a map, not a second copy of those rules (DOC-29).
+StockAgent is a set of scheduled batch jobs over one shared Python codebase. Each job is a composition root (`main_*.py`) that wires adapters to use cases, runs once and exits; the jobs share state through Supabase and a GitHub Release. The binding rules of the architecture are in [`CONTEXT.md`](../../../CONTEXT.md#architektura--hexagonal--ddd) (Polish); the README has the diagrams ([Architecture](../../../README.md#architecture)). This page is a map, not a second copy of those rules (DOC-29).
 
 ## Architecture Pattern
 **Pattern**: Hexagonal (ports and adapters) with DDD, as a batch pipeline.

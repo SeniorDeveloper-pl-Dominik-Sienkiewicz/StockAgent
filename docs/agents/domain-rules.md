@@ -1,6 +1,6 @@
 # Reguły domenowe / FinOps
 
-Część zasad z [AGENTS.md](../../AGENTS.md), czytana przed zmianą w tym obszarze.
+Część zasad z [CONTEXT.md](../../CONTEXT.md), czytana przed zmianą w tym obszarze.
 
 - **Bramka volatility**: płatne porty (LLM, Alpha Vantage, embeddingi) **nie mogą**
   być wołane, gdy zmiana ceny < `volatility_threshold`. Logika progu żyje w domenie

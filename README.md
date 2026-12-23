@@ -79,7 +79,7 @@ The rules that keep the loop cheap and a bad day survivable, each with the test 
 The quality job of [CI](.github/workflows/ci.yml) runs these commands on every push to `main`
 and every pull request, and they are the local gate too.
 [`tests/test_quality_gate_sync.py`](tests/test_quality_gate_sync.py) fails when this block,
-[AGENTS.md](AGENTS.md) or the [running guide](docs/running-locally.md) quotes a command CI
+[CONTEXT.md](CONTEXT.md) or the [running guide](docs/running-locally.md) quotes a command CI
 does not run:
 
 ```bash
