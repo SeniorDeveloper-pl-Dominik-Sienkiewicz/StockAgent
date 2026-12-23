@@ -323,7 +323,7 @@ def test_running_locally_prerequisites_name_the_supabase_cli_and_db_url() -> Non
 
 
 # DOC-29 (G58): CLAUDE.md i AGENTS.md były dwiema pełnymi kopiami zasad i się rozjechały
-# (AGENTS.md znał dwa entry-pointy z siedmiu). CONTEXT.md jest jedynym źródłem;
+# (AGENTS.md znał dwa entry-pointy z siedmiu). CONTEXT.md jest jedynym źródłem (D-24);
 # CLAUDE.md i GEMINI.md importują go (narzędzie wkleja plik w miejsce linii `@`) i nie
 # powtarzają jego sekcji, a AGENTS.md (Codex nie rozwija importów) tylko do niego odsyła.
 AGENTS_REFERENCE = (

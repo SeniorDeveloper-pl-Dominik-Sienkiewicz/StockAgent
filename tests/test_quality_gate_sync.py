@@ -13,7 +13,7 @@ Kontrakt:
    `uv run pytest` przy wyeksportowanych kluczach woła płatne API i wysyła mail.
 
 Dokument czytamy tak, jak widzi go agent: linia `@plik` to import, który Claude Code
-zastępuje treścią pliku (DOC-29: `CLAUDE.md` = `@CONTEXT.md` + dodatki Claude'a,
+zastępuje treścią pliku (DOC-29, D-24: `CLAUDE.md` = `@CONTEXT.md` + dodatki Claude'a,
 `GEMINI.md` = `@./CONTEXT.md`).
 """
 
@@ -496,7 +496,7 @@ def test_precommit_mirrors_ci_linters() -> None:
 
 
 # Liczba flag `*_enabled` tylko maleje: nowa flaga mieści się wyłącznie przez wycofanie innej
-# (CONTEXT.md § Konfiguracja). Obniż stałą w commicie, który usuwa rodzinę flag.
+# (docs/agents/configuration.md § Konfiguracja). Obniż stałą w commicie, który usuwa rodzinę flag.
 FLAG_BASELINE = 105
 # Przełączniki środowiska czytane z `.env`, nigdy nie wycofywane: poza licznikiem flag.
 ENVIRONMENT_SWITCHES = frozenset({"db_writes_enabled", "paid_calls_enabled"})
