@@ -417,7 +417,8 @@ plain-text version to `build/sample-report/`. To see the loop itself work (the v
 gate, self-reflection settling the previous prediction, the council and the save), `uv run
 python main_tools.py offline` runs two cycles of a fixed scenario on in-memory fakes, equally
 without keys, database or network, and writes one email per cycle to `build/offline/` (see
-[Offline cycle](docs/running-locally.md#offline-cycle-dx-04)). The screenshot is not regenerated
+[Offline cycle](docs/running-locally.md#offline-cycle-dx-04)). Coding agents follow the
+[run-app skill](.claude/skills/run-app/SKILL.md) for the same check. The screenshot is not regenerated
 automatically, so it can lag behind the email after a report change. The repository's social
 preview, [docs/assets/social-preview.png](docs/assets/social-preview.png), frames the top of the
 same sample; it is rendered from [docs/assets/social-preview.json](docs/assets/social-preview.json).

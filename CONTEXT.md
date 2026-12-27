@@ -44,9 +44,14 @@ uv run pytest -m "not integration and not containers"   # jak CI; kontenerowe: u
 
 Nie zgłaszaj pracy jako ukończonej, dopóki te cztery nie są zielone. Commit samego
 formatowania dopisz do `.git-blame-ignore-revs`.
+Po zmianie grafu, use case'a, rady, rozliczania, maila albo `config.toml` przejdź też
+[run-app](.claude/skills/run-app/SKILL.md) i napisz, co było w mailu. Commituj lokalnie i zgłoś, że praca
+jest gotowa; push dopiero, gdy właściciel poprosi o zakończenie.
 Jednorazowo per klon: `uv tool install pre-commit && pre-commit install` — hooki: ruff check,
 ruff format --check, `uv lock --check`, gitleaks, check-toml, check-yaml (CI-27); mypy i pytest
 zostają w bramce.
+Dwa cykle Fast Loopa na atrapach, bez kluczy, bazy i sieci, i podgląd maila:
+[run-app](.claude/skills/run-app/SKILL.md).
 Jeden plik testów, bez Dockera i kluczy: `uv run pytest tests/test_markdown_links.py`.
 Goły `# type: ignore` odrzuca mypy (`ignore-without-code`, CI-15); liczba `# type: ignore[...]`
 i `cast(Any, …)` w `src/` i `main_*.py` tylko maleje — obniż `TYPE_IGNORE_BASELINE` /
