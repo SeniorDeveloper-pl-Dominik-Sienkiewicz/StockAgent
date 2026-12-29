@@ -14,6 +14,7 @@ import pytest
 import main_agent
 import main_trainer
 from src.application.ports import LLMPort, RepositoryPort
+from src.application.use_cases import assemble_report
 from src.config import Settings
 from tests.settings_kwargs import NO_ENV_FILE
 
@@ -126,7 +127,9 @@ class TestDirectionalCalibrationWiring:
         settings.calibrated_confidence_enabled = True
         settings.track_record_days = 30
 
-        buckets = main_agent._build_signal_calibration(settings, self._repo())
+        buckets = assemble_report.build_signal_calibration(
+            main_agent._report_flags(settings), self._repo()
+        )
 
         assert buckets is not None
         top = next(b for b in buckets if b.lower <= 0.9 < b.upper)
@@ -153,7 +156,9 @@ class TestDirectionalCalibrationWiring:
         settings.calibration_curve_enabled = True
         settings.track_record_days = 30
 
-        _, buckets, _ = main_agent._build_track_record(settings, self._repo())
+        _, buckets, _ = assemble_report.build_track_record(
+            main_agent._report_flags(settings), self._repo()
+        )
 
         assert buckets is not None
         assert sum(b.count for b in buckets) == 2
@@ -225,7 +230,12 @@ class TestUninformativeConfidenceGate:
             30, 4, lambda day, i: (day + i // 2) % 2 == 0
         ) + _rows_by_day(30, 4, lambda day, i: (day + i // 2) % 2 == 1)
 
-        assert main_agent._build_signal_calibration(self._settings(), repo) is None
+        assert (
+            assemble_report.build_signal_calibration(
+                main_agent._report_flags(self._settings()), repo
+            )
+            is None
+        )
 
     def test_informative_confidence_keeps_the_calibration(self) -> None:
         # Pewność 0.9 trafia, 0.6 pudłuje: AUC = 1.
@@ -234,7 +244,9 @@ class TestUninformativeConfidenceGate:
             60, 2, lambda day, i: i % 2 == 1
         )
 
-        assert main_agent._build_signal_calibration(self._settings(), repo)
+        assert assemble_report.build_signal_calibration(
+            main_agent._report_flags(self._settings()), repo
+        )
 
 
 class TestPersonaLeaderboardWiring:

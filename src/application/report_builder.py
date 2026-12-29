@@ -117,7 +117,9 @@ __all__ = [
     "detect_risk_signals",
     "market_status",
     "parse_resolved_predictions",
+    "render_report_for_recipient",
     "to_symbol_result",
+    "without_owner_portfolio",
 ]
 
 
@@ -599,6 +601,56 @@ def _section_input(
         trade_signals=ranked_signals[:_TOP_SIGNALS],
         full_detail=full_detail_symbols(saved, ranked_signals, lead_items),
         symbol_chips=symbol_chip_labels(context.symbol_track_record, (r.symbol for r in saved)),
+    )
+
+
+def without_owner_portfolio(context: ReportContext) -> ReportContext:
+    """BEZ-01: kontekst maila dla subskrybenta, który nie jest właścicielem —
+    bez pozycji, klastrów i cen pozycji spoza watchlisty. Bez portfela lead
+    (a więc i preheader) nie dostaje tierów „Twojej pozycji”."""
+    return dataclasses.replace(
+        context,
+        user_portfolio=None,
+        portfolio_clusters=None,
+        held_prices=None,
+        position_risk=None,
+        portfolio_fx=None,
+        # MAIL-24: podpisany URL otwiera mail właściciela z portfelem.
+        archive_url=None,
+        # MAIL-45: wyciszenia to preferencje właściciela (np. właśnie sprzedana spółka).
+        watchlist_mutes=None,
+    )
+
+
+def render_report_for_recipient(
+    context: ReportContext,
+    results: list[SymbolResult],
+    started_at: datetime,
+    duration: float,
+    *,
+    symbols_filter: frozenset[str] | None = None,
+    user_portfolio_in_text: bool = True,
+    include_portfolio: bool = True,
+    compact: bool = False,
+) -> tuple[str, str]:
+    """HTML i tekst raportu dla jednego odbiorcy. Raport subskrybenta różni się
+    filtrem symboli (i bez portfela, gdy to nie właściciel — BEZ-01); stary
+    push — brakiem sekcji portfela w tekście (kwoty P/L nie idą do komunikatorów).
+    `compact` (MAIL-35) — zwarty mail cichego dnia."""
+    recipient_context = dataclasses.replace(
+        context,
+        symbols_filter=symbols_filter,
+        user_portfolio_in_text=user_portfolio_in_text,
+        # MAIL-24: stary push bez kwot portfela nie dostaje też linku do archiwum,
+        # które je ma (obcego subskrybenta tnie `without_owner_portfolio`).
+        archive_url=context.archive_url if user_portfolio_in_text else None,
+    )
+    return build_html_report(
+        results,
+        started_at,
+        duration,
+        recipient_context if include_portfolio else without_owner_portfolio(recipient_context),
+        compact=compact,
     )
 
 

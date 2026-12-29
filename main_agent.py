@@ -88,7 +88,8 @@ from src.application.report_builder import (
     SymbolResult,
     build_cycle_lead,
     build_cycle_signals,
-    build_html_report,
+    render_report_for_recipient,
+    without_owner_portfolio,
 )
 from src.application.report_delivery import (
     ChannelDelivery,
@@ -106,11 +107,7 @@ from src.application.report_formatting import (
     build_sector_map,
     format_local,
 )
-from src.application.report_lessons import LessonsReport
 from src.application.report_messenger import build_messenger_digest
-from src.application.report_model_scorecard import (
-    ModelScorecardView,
-)
 from src.application.report_models import ResolvedPrediction, TradeSignal
 from src.application.report_onboarding import onboarding_subject
 from src.application.report_ops import render_cycle_summary_markdown
@@ -140,10 +137,7 @@ from src.application.use_cases.assemble_report import (
     ReportFlags,
     assess_personas,
     build_consensus_shifts,
-    build_model_scorecard,
-    build_signal_calibration,
     build_symbol_track_record,
-    build_track_record,
     build_track_record_stats,
     classify_cycle_maturity,
     fetch_report_context,
@@ -180,15 +174,11 @@ from src.application.use_cases.run_cycle import (
     classify_asset,
 )
 from src.config import Settings, load_evaluation_protocol
-from src.domain.calibration_curve import (
-    CalibrationBucket,
-)
 from src.domain.conformal import CalibrationPoint
 from src.domain.cycle_maturity import CycleMaturity, SkipReason
 from src.domain.digest_lead import LeadItem, lead_headline
 from src.domain.digest_policy import DigestForm, DigestPolicy, should_send
 from src.domain.earnings import EarningsEvent, earnings_due_within, earnings_this_week
-from src.domain.equity_curve import EquityCurve
 from src.domain.exit_policy import PARTIAL_FAILURE_LOG, is_partial_failure, run_exit_code
 from src.domain.feature_requirements import FLAG_REQUIRED_MIGRATION
 from src.domain.finops import BudgetBreach, BudgetWindow, CycleCost, estimate_cycle_cost
@@ -2503,17 +2493,6 @@ _classify_cycle_maturity = classify_cycle_maturity
 _portfolio_sectors = portfolio_sectors
 
 
-def _build_track_record(
-    settings: Settings,
-    repository: RepositoryPort,
-    costs: PaperCosts | None = None,
-    *,
-    reads: TrackRecordReads | None = None,
-) -> tuple[EquityCurve | None, list[CalibrationBucket] | None, LessonsReport | None]:
-    """T1/T2/T4 z `Settings` — `assemble_report.build_track_record`."""
-    return build_track_record(_report_flags(settings), repository, costs, reads=reads)
-
-
 def _build_track_record_stats(
     settings: Settings,
     repository: RepositoryPort,
@@ -2530,38 +2509,6 @@ def _build_symbol_track_record(
 ) -> SymbolTrackRecordView | None:
     """WIA-35 z `Settings` — `assemble_report.build_symbol_track_record`."""
     return build_symbol_track_record(_report_flags(settings), repository, reads=reads)
-
-
-def _build_signal_calibration(
-    settings: Settings, repository: RepositoryPort, *, reads: TrackRecordReads | None = None
-) -> list[CalibrationBucket] | None:
-    """R-9 z `Settings` — `assemble_report.build_signal_calibration`."""
-    return build_signal_calibration(_report_flags(settings), repository, reads=reads)
-
-
-def _build_model_scorecard(
-    settings: Settings, repository: RepositoryPort, *, reads: TrackRecordReads | None = None
-) -> ModelScorecardView | None:
-    """R-12 z `Settings` — `assemble_report.build_model_scorecard`."""
-    return build_model_scorecard(_report_flags(settings), repository, reads=reads)
-
-
-def _without_owner_portfolio(context: ReportContext) -> ReportContext:
-    """BEZ-01: kontekst maila dla subskrybenta, który nie jest właścicielem —
-    bez pozycji, klastrów i cen pozycji spoza watchlisty. Bez portfela lead
-    (a więc i preheader) nie dostaje tierów „Twojej pozycji”."""
-    return dataclasses.replace(
-        context,
-        user_portfolio=None,
-        portfolio_clusters=None,
-        held_prices=None,
-        position_risk=None,
-        portfolio_fx=None,
-        # MAIL-24: podpisany URL otwiera mail właściciela z portfelem.
-        archive_url=None,
-        # MAIL-45: wyciszenia to preferencje właściciela (np. właśnie sprzedana spółka).
-        watchlist_mutes=None,
-    )
 
 
 # `date.weekday()` poniedziałku — dzień sekcji „📅 Ten tydzień” (DAT-20).
@@ -2786,7 +2733,7 @@ def deliver_report(
         # MAIL-35: postać maila z polityki cichego dnia — liczona raz, nad pełnymi
         # wynikami (jak temat); archiwum i tak dostaje pełny mail poniżej.
         compact = _digest_form(settings, results, context) is DigestForm.COMPACT
-        html, text = _render_report(context, results, started_at, duration)
+        html, text = render_report_for_recipient(context, results, started_at, duration)
         # Subject prefix gdy są CRITICAL — wymusza zwrócenie uwagi w skrzynce.
         max_sev = quota_monitor.max_severity()
         prefix = QUOTA_CRITICAL_SUBJECT_PREFIX if max_sev is QuotaSeverity.CRITICAL else ""
@@ -2823,10 +2770,12 @@ def deliver_report(
             channels.append(archive_channel)
             if archive_url is not None:
                 context = dataclasses.replace(context, archive_url=archive_url)
-                html, text = _render_report(context, results, started_at, duration)
+                html, text = render_report_for_recipient(context, results, started_at, duration)
         if compact:
             logger.info("Quiet day — compact digest (digest_quiet_policy=compact_when_quiet)")
-            html, text = _render_report(context, results, started_at, duration, compact=True)
+            html, text = render_report_for_recipient(
+                context, results, started_at, duration, compact=True
+            )
 
         # U2: jeśli są subskrybenci, każdy dostaje raport TNIĘTY do swojej
         # watchlisty (analiza poszła RAZ nad unią — to tylko re-slicing). Bez
@@ -2835,7 +2784,7 @@ def deliver_report(
             all_syms = frozenset(all_symbols)
             # BEZ-01: temat obcego subskrybenta z leadu bez portfela — inaczej
             # niósłby „… na AAPL (25% portfela)” właściciela.
-            public_subject = subject_of(_without_owner_portfolio(context))
+            public_subject = subject_of(without_owner_portfolio(context))
             for sub in subscribers:
                 owner = is_owner(sub, settings.digest_to_email)
                 if not owner and context.user_portfolio is not None:
@@ -2843,7 +2792,7 @@ def deliver_report(
                         "Digest dla %s bez portfela właściciela (adres ≠ DIGEST_TO_EMAIL)",
                         masked_email(sub.email),
                     )
-                sub_html, sub_text = _render_report(
+                sub_html, sub_text = render_report_for_recipient(
                     context,
                     results,
                     started_at,
@@ -2869,7 +2818,7 @@ def deliver_report(
                     _send_legacy_push(
                         legacy_push_notifier,
                         subject,
-                        _render_report(
+                        render_report_for_recipient(
                             context,
                             results,
                             started_at,
@@ -2920,38 +2869,6 @@ def deliver_report(
     finally:
         _persist_quota_alerts(repository, quota_monitor.alerts[persisted_alerts:])
     return DeliveryOutcome(report_sent=report_sent, channels=tuple(channels))
-
-
-def _render_report(
-    context: ReportContext,
-    results: list[SymbolResult],
-    started_at: datetime,
-    duration: float,
-    *,
-    symbols_filter: frozenset[str] | None = None,
-    user_portfolio_in_text: bool = True,
-    include_portfolio: bool = True,
-    compact: bool = False,
-) -> tuple[str, str]:
-    """HTML i tekst raportu dla jednego odbiorcy. Raport subskrybenta różni się
-    filtrem symboli (i bez portfela, gdy to nie właściciel — BEZ-01); stary
-    push — brakiem sekcji portfela w tekście (kwoty P/L nie idą do komunikatorów).
-    `compact` (MAIL-35) — zwarty mail cichego dnia."""
-    recipient_context = dataclasses.replace(
-        context,
-        symbols_filter=symbols_filter,
-        user_portfolio_in_text=user_portfolio_in_text,
-        # MAIL-24: stary push bez kwot portfela nie dostaje też linku do archiwum,
-        # które je ma (obcego subskrybenta tnie `_without_owner_portfolio`).
-        archive_url=context.archive_url if user_portfolio_in_text else None,
-    )
-    return build_html_report(
-        results,
-        started_at,
-        duration,
-        recipient_context if include_portfolio else _without_owner_portfolio(recipient_context),
-        compact=compact,
-    )
 
 
 def _digest_form(
