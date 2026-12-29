@@ -366,7 +366,7 @@ insider_flow_enabled = false
 corporate_events_enabled = false
 # earnings_calendar: bramka earnings (R-6). FIN-09: jedno wywołanie Alpha Vantage na cykl
 # (kalendarz bez symbolu obsługuje całą watchlistę, rotacja kluczy, alert przy limicie).
-# Off do końca EXP-02/03 (decyzja DAT-40, krok 12 w docs/resume-checklist.md) — mnożnik
+# Off do końca EXP-02/03 (decyzje DAT-40 i D-23 w docs/decisions.md) — mnożnik
 # earnings zmienia bramkę, czyli przepis porównywany w eksperymentach.
 earnings_calendar_enabled = false
 # FIN-11 (wymaga migracji 053): z kalendarzem bramka earnings czyta datę raportu
