@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -828,6 +829,23 @@ class TestFeatureStatsBins:
         stats = cast(dict[str, Any], adapter.train(features, target)["feature_stats"])
 
         assert stats["price_delta"]["psi_recent_30d"] is None
+
+    def test_feature_without_data_has_null_stats_that_serialize_to_json(
+        self, adapter: XGBoostAdapter
+    ) -> None:
+        # Bez klucza FRED `vix_level` jest pusty w każdym wierszu; NaN w średniej
+        # wywracał zapis całej karty modelu (JSON nie zna NaN).
+        features, target = _synthetic_dataset(n=120)
+        rows = [{**row, "vix_level": None} for row in features.to_dict("records")]
+
+        stats = cast(
+            dict[str, Any], adapter.train(rows, list(target), persist=False)["feature_stats"]
+        )
+
+        assert stats["vix_level"]["mean"] is None
+        assert stats["vix_level"]["std"] is None
+        assert stats["price_delta"]["mean"] == pytest.approx(float(features["price_delta"].mean()))
+        json.dumps(stats, allow_nan=False)
 
 
 class TestPairedLossTest:
