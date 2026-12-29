@@ -268,52 +268,7 @@ Every table, with the jobs that write and read it, is in
 
 ### Core data model
 
-Predictions are the centre: three tables hang on `prediction_logs` by a real foreign key,
-while `price_snapshots` is matched to a prediction only by symbol and hour.
-
-```mermaid
-erDiagram
-    prediction_logs ||--o{ council_votes : "voted on in"
-    prediction_logs ||--o{ shadow_predictions : "challenged by"
-    prediction_logs ||--o| paper_trades : "opens"
-    prediction_logs {
-        uuid id PK
-        varchar symbol
-        timestamptz timestamp
-        decimal price_at_prediction
-        varchar predicted_trend
-        decimal predicted_target_price
-        boolean is_trend_correct
-        vector embedding "1536 dimensions, RAG"
-    }
-    council_votes {
-        bigserial id PK
-        uuid prediction_id FK
-        varchar investor_name
-        varchar recommendation "BUY, SELL or HOLD"
-        smallint round "1 vote, 2 debate"
-    }
-    shadow_predictions {
-        bigserial id PK
-        uuid prediction_id FK
-        text model_name
-        double predicted_return
-    }
-    paper_trades {
-        bigint seq PK
-        uuid prediction_id FK "unique"
-        text side
-        decimal entry_price
-        decimal exit_price
-        text row_hash "hash chain, append-only"
-    }
-    price_snapshots {
-        uuid id PK
-        varchar symbol
-        decimal price
-        timestamptz timestamp "unique per symbol and hour"
-    }
-```
+See [data and access](docs/data-and-access.md) for the database tables, mappings and access rules.
 
 ## Integrations
 
