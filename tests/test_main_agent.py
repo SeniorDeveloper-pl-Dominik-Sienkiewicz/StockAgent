@@ -18,13 +18,13 @@ from src.application.alpha_signals import AlphaSignals
 from src.application.cycle_telemetry import CycleTelemetry
 from src.application.ports import PreviousVerdict, RepositoryPort
 from src.application.quota_monitor import QuotaMonitor
-from src.application.report_builder import ReportContext, SymbolResult
+from src.application.report_builder import ReportContext, SymbolResult, without_owner_portfolio
 from src.application.report_delivery import DeliveryOutcome
 from src.application.report_evidence import PaperCosts
 from src.application.report_regime import RegimeBanner
 from src.application.run_context import RunContext
 from src.application.usage_ledger import UsageLedger
-from src.application.use_cases import run_cycle
+from src.application.use_cases import assemble_report, run_cycle
 from src.application.use_cases.assemble_report import AssembledReport
 from src.application.use_cases.enrich_alpha import AlphaEnrichmentUseCase
 from src.application.use_cases.portfolio_risk import PortfolioRiskUseCase
@@ -1548,7 +1548,12 @@ class TestBuildSignalCalibration:
     def test_flag_off_reads_nothing(self) -> None:
         repo = MagicMock(spec=RepositoryPort)
 
-        assert main_agent._build_signal_calibration(self._settings(False), repo) is None
+        assert (
+            assemble_report.build_signal_calibration(
+                main_agent._report_flags(self._settings(False)), repo
+            )
+            is None
+        )
         repo.get_resolved_for_calibration.assert_not_called()
 
     def test_flag_on_builds_buckets_from_resolved_samples(self) -> None:
@@ -1558,7 +1563,9 @@ class TestBuildSignalCalibration:
             {"confidence_score": 0.85, "is_trend_correct": False},
         ]
 
-        buckets = main_agent._build_signal_calibration(self._settings(True), repo)
+        buckets = assemble_report.build_signal_calibration(
+            main_agent._report_flags(self._settings(True)), repo
+        )
 
         assert buckets
         repo.get_resolved_for_calibration.assert_called_once_with(30)
@@ -1567,7 +1574,12 @@ class TestBuildSignalCalibration:
         repo = MagicMock(spec=RepositoryPort)
         repo.get_resolved_for_calibration.side_effect = Exception("supabase down")
 
-        assert main_agent._build_signal_calibration(self._settings(True), repo) is None
+        assert (
+            assemble_report.build_signal_calibration(
+                main_agent._report_flags(self._settings(True)), repo
+            )
+            is None
+        )
 
     def test_no_usable_samples_yields_no_buckets(self) -> None:
         repo = MagicMock(spec=RepositoryPort)
@@ -1575,7 +1587,12 @@ class TestBuildSignalCalibration:
             {"confidence_score": None, "is_trend_correct": True},
         ]
 
-        assert main_agent._build_signal_calibration(self._settings(True), repo) is None
+        assert (
+            assemble_report.build_signal_calibration(
+                main_agent._report_flags(self._settings(True)), repo
+            )
+            is None
+        )
 
 
 class TestDynamicSubject:
@@ -2060,7 +2077,7 @@ class TestModelScorecardWindow:
         # Okno odczytu jak w adapterze: wiersz wraca tylko, gdy mieści się w `days`.
         repo.get_recent_model_scorecards.side_effect = lambda days: [row] if days >= 35 else []
 
-        view = main_agent._build_model_scorecard(settings, repo)
+        view = assemble_report.build_model_scorecard(main_agent._report_flags(settings), repo)
 
         assert view is not None
         assert is_stale(view.trained_at, now)
@@ -2272,7 +2289,9 @@ class TestModelScorecardCoverage:
         repository.get_price_history.return_value = []
         repository.get_resolved_predictions.return_value = [{"symbol": "AAPL"}]
 
-        scorecard = main_agent._build_model_scorecard(settings, repository)
+        scorecard = assemble_report.build_model_scorecard(
+            main_agent._report_flags(settings), repository
+        )
 
         assert scorecard is not None and scorecard.coverage is not None
         assert scorecard.coverage.unsettled_symbols == ("SSNLF",)
@@ -2290,7 +2309,9 @@ class TestModelScorecardCoverage:
         repository = MagicMock(spec=RepositoryPort)
         repository.get_resolved_predictions.side_effect = RuntimeError("supabase down")
 
-        scorecard = main_agent._build_model_scorecard(settings, repository)
+        scorecard = assemble_report.build_model_scorecard(
+            main_agent._report_flags(settings), repository
+        )
 
         assert scorecard == view
 
@@ -2397,7 +2418,9 @@ class TestDispatchReportsDelivery:
         mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
         mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         publish_scorecard = mocker.patch("main_agent._publish_public_scorecard")
         push = MagicMock()
@@ -2531,7 +2554,9 @@ class TestHonestTrackRecordWiring:
         return repo
 
     def test_track_record_equity_is_one_equal_weight_point_per_cycle(self) -> None:
-        equity, _, _ = main_agent._build_track_record(self._settings(), self._repo())
+        equity, _, _ = assemble_report.build_track_record(
+            main_agent._report_flags(self._settings()), self._repo()
+        )
 
         assert equity is not None
         assert len(equity.points) == 1
@@ -2601,7 +2626,7 @@ class TestBuildTrackRecord:
             self._row("2026-10-15", "110"),
         ]
 
-        equity, _, _ = main_agent._build_track_record(settings, repo)
+        equity, _, _ = assemble_report.build_track_record(main_agent._report_flags(settings), repo)
 
         assert equity is not None
         assert [p.period_return for p in equity.points] == [
@@ -2840,7 +2865,9 @@ class TestHeldPositionsOutsideWatchlist:
         mocker.patch("main_agent._build_user_portfolio", return_value=portfolio)
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
-        report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        report = mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         market_factory = mocker.patch("main_agent.build_market_port", return_value=market)
         llm = MagicMock(spec=LLMPort)
         paid = {
@@ -2970,7 +2997,9 @@ class TestPortfolioAwareSubject:
         )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         notifier = MagicMock()
 
         main_agent._dispatch_reports(
@@ -3144,7 +3173,9 @@ class TestDisplayTimezone:
         mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
         mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
-        report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        report = mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
         push = MagicMock()
@@ -3469,7 +3500,9 @@ class TestSettledAtWindowsWiring:
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
-        report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        report = mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         main_agent._dispatch_reports(
             results=[],
             started_at=self._STARTED_AT,
@@ -3550,7 +3583,9 @@ class TestSettledAtWindowsWiring:
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
-        report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        report = mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         notifier = MagicMock()
         main_agent._dispatch_reports(
             results=[],
@@ -4603,7 +4638,7 @@ class TestPositionRiskWiring:
 
         context = ReportContext(position_risk=PositionRisk(var=0.05))
 
-        assert main_agent._without_owner_portfolio(context).position_risk is None
+        assert without_owner_portfolio(context).position_risk is None
 
 
 class TestSectorMapFromConfig:
@@ -4753,7 +4788,7 @@ class TestPortfolioFxWiring:
 
         context = ReportContext(portfolio_fx=PlnRates(current={"USD": Decimal("4")}))
 
-        assert main_agent._without_owner_portfolio(context).portfolio_fx is None
+        assert without_owner_portfolio(context).portfolio_fx is None
 
 
 class TestUserPortfolioPurchaseDates:
@@ -4862,8 +4897,8 @@ class TestPaperCostWiring:
     def test_track_record_curve_is_net_of_entry_costs(self) -> None:
         settings = TestHonestTrackRecordWiring._settings()
 
-        equity, _, _ = main_agent._build_track_record(
-            settings, TestHonestTrackRecordWiring._repo(), self._costs()
+        equity, _, _ = assemble_report.build_track_record(
+            main_agent._report_flags(settings), TestHonestTrackRecordWiring._repo(), self._costs()
         )
 
         # NVDA i AMD wchodzą w tym samym cyklu: 0.10 − 0.001 na każdej połowie.
@@ -4922,7 +4957,9 @@ class TestPaperCostWiring:
         mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
         mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         scorecard = mocker.patch("main_agent._publish_public_scorecard")
         repository = MagicMock(spec=RepositoryPort)
@@ -6037,7 +6074,9 @@ class TestClosedDayHeldStockQuotes:
         )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         mocker.patch("main_agent._publish_public_scorecard")
-        report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        report = mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         market = MagicMock(spec=MarketDataPort)
         market.get_current_price.return_value = Money(Decimal("229.10"))
         mocker.patch("main_agent.build_market_port", return_value=market)
@@ -6688,7 +6727,9 @@ class TestUndeliveredReportSignal:
         mocker.patch(f"{ASSEMBLY}.build_signal_calibration", return_value=None)
         mocker.patch(f"{ASSEMBLY}.build_model_scorecard", return_value=None)
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         mocker.patch("main_agent._publish_public_scorecard")
 
         assert main_agent.main(settings) == 0
@@ -7637,7 +7678,9 @@ class TestReportReads:
         settings.public_scorecard_enabled = True
         mocker.patch(f"{ASSEMBLY}.fetch_report_context", return_value=(None, [], [], [], []))
         mocker.patch("main_agent._build_user_portfolio", return_value=None)
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
         repository = MagicMock(spec=RepositoryPort)
         repository.get_resolved_predictions.return_value = [
@@ -7697,7 +7740,9 @@ def test_deliver_report_returns_outcome_per_channel(settings: Settings, mocker: 
     settings.messenger_digest_enabled = True
     settings.attestation_enabled = False
     settings.public_scorecard_enabled = False
-    mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+    mocker.patch(
+        "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+    )
     push = MagicMock()
     push.send_report.return_value = DeliveryStatus.SENT
     mocker.patch("main_agent.build_push_notifier", return_value=push)
@@ -7739,7 +7784,9 @@ def test_deliver_report_lists_each_subscriber_under_a_masked_address(
     settings.public_scorecard_enabled = False
     settings.notifications_enabled = True
     settings.resend_api_key = "re_test"
-    mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+    mocker.patch(
+        "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+    )
 
     def resend(*, recipient: str, **_: object) -> MagicMock:
         channel = MagicMock()
@@ -7848,7 +7895,9 @@ class TestAttestationRevealReconciliation:
         settings.attestation_enabled = True
         settings.public_scorecard_enabled = False
         settings.messenger_digest_enabled = False
-        mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+        mocker.patch(
+            "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+        )
         sweep = mocker.patch("main_agent.RevealAttestationsUseCase")
         repository = MagicMock(spec=RepositoryPort)
 

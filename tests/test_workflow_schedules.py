@@ -1,17 +1,10 @@
-"""DOC-07: README mówi, od kiedy i dlaczego Fast Loop stoi oraz jak go wznowić.
-
-Pierwszym twardym faktem w README było samo „paused” — bez daty, powodu i warunków
-wznowienia. Dopóki cron `fast_loop_12h.yml` jest zakomentowany, README ma sekcję
-„## Status” z datą pauzy, powodem, odnośnikiem do checklisty wznowienia i do
-strony workflowów w GitHub Actions.
-"""
+"""DOC-07: README zachowuje historię pauzy i opisuje aktualny stan Fast Loopa."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).parent.parent
@@ -27,18 +20,12 @@ def _fast_loop_schedule() -> list[Any]:
     return list(triggers.get("schedule") or []) if isinstance(triggers, dict) else []
 
 
-def _skip_unless_paused() -> None:
-    if _fast_loop_schedule():
-        pytest.skip("cron Fast Loopa aktywny — sekcja Status opisuje pauzę")
-
-
 def _status_section(readme: str) -> str:
     _, _, rest = readme.partition(f"\n{STATUS_HEADING}\n")
     return rest.split("\n## ", 1)[0]
 
 
-def test_paused_fast_loop_readme_has_a_status_section_with_resume_conditions() -> None:
-    _skip_unless_paused()
+def test_fast_loop_readme_has_a_status_section_with_resume_conditions() -> None:
     readme = README.read_text(encoding="utf-8")
 
     assert STATUS_HEADING in readme
@@ -46,7 +33,6 @@ def test_paused_fast_loop_readme_has_a_status_section_with_resume_conditions() -
 
 
 def test_status_section_dates_the_pause_and_links_the_checklist_and_the_runs() -> None:
-    _skip_unless_paused()
     section = _status_section(README.read_text(encoding="utf-8"))
 
     assert "2026-08-17" in section
@@ -60,13 +46,14 @@ def _limitations_section(readme: str) -> str:
     return rest.split("\n## ", 1)[0]
 
 
-def test_active_fast_loop_readme_limitations_do_not_describe_a_paused_run() -> None:
+def test_fast_loop_readme_matches_the_schedule() -> None:
     """Pkt 5 i 6 „What this does NOT prove” mówiły o pauzie od 2026-08-17, choć cron
     działa od 2026-10-23 i sekcja Status opisuje wznowienie — README przeczyło sobie."""
-    if not _fast_loop_schedule():
-        pytest.skip("cron Fast Loopa zakomentowany — pauza w README jest prawdą")
-    section = _limitations_section(README.read_text(encoding="utf-8"))
-
-    assert section
-    assert "paused" not in section
-    assert "2026-08-17" not in section
+    readme = README.read_text(encoding="utf-8")
+    if _fast_loop_schedule():
+        section = _limitations_section(readme)
+        assert section
+        assert "paused" not in section
+        assert "2026-08-17" not in section
+    else:
+        assert "paused" in _status_section(readme).lower()

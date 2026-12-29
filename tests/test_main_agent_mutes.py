@@ -132,11 +132,11 @@ class TestFastLoopMutes:
 
 
 def test_owner_mutes_do_not_reach_a_stranger_subscriber() -> None:
-    from src.application.report_builder import ReportContext
+    from src.application.report_builder import ReportContext, without_owner_portfolio
     from src.domain.watchlist import effective
 
     context = ReportContext(
         watchlist_mutes=effective(["NVDA"], [SymbolMute("NVDA", NOW + timedelta(days=1))], NOW)
     )
 
-    assert main_agent._without_owner_portfolio(context).watchlist_mutes is None
+    assert without_owner_portfolio(context).watchlist_mutes is None

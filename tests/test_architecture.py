@@ -276,10 +276,6 @@ def _top_level_function_names(path: Path) -> set[str]:
     return {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="budowniczowie raportu nadal leżą w main_agent.py; schodzą w kolejnych krokach",
-)
 def test_main_agent_defines_no_report_builders() -> None:
     builders = {
         "_build_track_record",

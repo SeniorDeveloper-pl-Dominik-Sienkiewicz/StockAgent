@@ -724,6 +724,11 @@ def _label_end_order(
     return [stamp.to_pydatetime() for stamp in parsed]
 
 
+def _finite_or_none(value: float) -> float | None:
+    """Statystyka do zapisu w JSON, który nie zna NaN ani nieskończoności."""
+    return float(value) if math.isfinite(value) else None
+
+
 def _feature_distribution_stats(
     features: pd.DataFrame, stamps: list[datetime] | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -733,15 +738,16 @@ def _feature_distribution_stats(
     `fractions`) — odniesienie, z którym da się porównać późniejszy rozkład —
     oraz `psi_recent_30d`: PSI ostatnich 30 dni próbki względem jej starszej
     części (domena `recent_window_psi`). Bez znaczników czasu albo przy zbyt małej
-    próbce PSI jest None. Dryf może cicho degradować model mimo „zielonej" bramki."""
+    próbce PSI jest None. Cecha bez danych (np. makro bez klucza FRED) ma `mean`
+    i `std` None. Dryf może cicho degradować model mimo „zielonej" bramki."""
     stats: dict[str, dict[str, Any]] = {}
     for column in features.columns:
         series = pd.to_numeric(features[column], errors="coerce")
         values = [float(value) for value in series]
         edges = quantile_edges(values)
         stats[str(column)] = {
-            "mean": float(series.mean()),
-            "std": float(series.std(ddof=0)),
+            "mean": _finite_or_none(series.mean()),
+            "std": _finite_or_none(series.std(ddof=0)),
             "edges": list(edges),
             "fractions": list(bin_fractions(values, edges)),
             "psi_recent_30d": (recent_window_psi(values, stamps) if stamps is not None else None),

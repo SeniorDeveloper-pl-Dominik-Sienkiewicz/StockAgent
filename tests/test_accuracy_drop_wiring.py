@@ -91,7 +91,9 @@ def test_drop_alert_reaches_the_banner_of_this_report(settings: Settings, mocker
     mocker.patch("main_agent._build_user_portfolio", return_value=None)
     mocker.patch("main_agent.build_public_scorecard_publisher", return_value=MagicMock())
     mocker.patch("main_agent._publish_public_scorecard")
-    report = mocker.patch("main_agent.build_html_report", return_value=("<html>", "text"))
+    report = mocker.patch(
+        "src.application.report_builder.build_html_report", return_value=("<html>", "text")
+    )
     quota_monitor = QuotaMonitor()
 
     main_agent._dispatch_reports(
