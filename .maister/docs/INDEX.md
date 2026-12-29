@@ -5,11 +5,10 @@ A map of this project's documentation: one entry per file, saying what it is for
 
 ## Project documentation
 
+Current plans and tasks are tracked in the StockAgent Notion workspace.
+
 ### System Architecture (`project/architecture.md`)
 How the scheduled jobs, the layers and the composition roots fit together and how data moves between them. Open when a change crosses a layer, adds an integration or a job, or touches configuration or deployment.
-
-### Development Roadmap (`project/roadmap.md`)
-What is open next and where each item is tracked, technical debt included. Open when choosing or scoping work, or checking whether a change is already planned.
 
 ### Technology Stack (`project/tech-stack.md`)
 Which languages, frameworks, database, tooling and key dependencies the project uses and why. Open when adding or upgrading a dependency, choosing a library, or changing CI or the toolchain.
