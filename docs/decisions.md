@@ -483,7 +483,8 @@ failed. Every caller reads it: Shock Watch stamps `shock_alerts`, `price_level_a
 so an undelivered alert is retried by the next hourly run; a `FAILED` recap is flagged undelivered
 like a failed email; the deadman exits 1 when its alert was not sent. Shock Watch writes a
 `cycle_runs` row with `loop='watch'` behind `cycle_runs_enabled`, and the deadman expects one within
-`liveness_watch_max_gap_h` (config 3 h; checked only after `gate_flags_by_schema`, so a database
+`liveness_watch_max_gap_h` (config 24 h, raised from 3 h on 2026-12-31 because GitHub runs the
+hourly cron every 6 h on average; checked only after `gate_flags_by_schema`, so a database
 without the migration raises no false alarm). When the pooled model of the Slow Loop fails, the
 trainer raises a CRITICAL `Model` alert before the recap, while the exit code stays 0. The cost: a
 recap pushed to a composite channel counts as undelivered when one of its children failed, even if

@@ -4,8 +4,10 @@ gdy job, który powinien chodzić, zamilkł. Brak maila nie może wyglądać jak
 from __future__ import annotations
 
 import logging
+import tomllib
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -17,6 +19,8 @@ from src.application.ports import CycleRun, RepositoryPort
 from src.config import Settings
 from src.infrastructure.adapters.resend_notifier import NullNotifier
 from tests.settings_kwargs import NO_ENV_FILE
+
+CONFIG_TOML = Path(__file__).parent.parent / "config.toml"
 
 
 @pytest.fixture
@@ -312,3 +316,22 @@ def test_missing_schema_version_gives_no_shock_watch_alarm(settings: Settings, m
     subject = notifier.send_report.call_args.kwargs["subject"]
     assert "Slow Loop" in subject
     assert "Shock Watch" not in subject
+
+
+# GitHub uruchamia godzinny cron watcha co kilka godzin (mediana 6,3 h, październik–grudzień
+# 2026), więc próg z config.toml musi przepuścić zwykłe opóźnienie i dalej łapać dobę ciszy.
+@pytest.mark.parametrize(("silence_h", "alerts"), [(5.3, 0), (18.4, 0), (24, 0), (24.1, 1)])
+def test_committed_watch_gap_tolerates_github_cron_delays(
+    settings: Settings, mocker: Any, silence_h: float, alerts: int
+) -> None:
+    committed = tomllib.loads(CONFIG_TOML.read_text(encoding="utf-8"))
+    repository = _watch_repo(_watch_run(WATCH_DEADMAN - timedelta(hours=silence_h)))
+    notifier = _wire(mocker, repository)
+
+    exit_code = main_deadman.main(
+        _watch_settings(settings, cycle_runs=True, gap=committed["liveness_watch_max_gap_h"]),
+        now=WATCH_DEADMAN,
+    )
+
+    assert exit_code == 0
+    assert notifier.send_report.call_count == alerts
